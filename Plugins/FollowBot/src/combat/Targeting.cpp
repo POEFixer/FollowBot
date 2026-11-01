@@ -66,6 +66,15 @@ bool NameEquals(std::string_view a, std::string_view b) {
     return !ta.empty() && EqualsAsciiCI(ta, tb);
 }
 
+bool BuffNameEquals(std::string_view live, std::string_view saved) {
+    if (NameEquals(live, saved)) return true;
+    // A name saved from the old lists: exactly the trimmed live name + "_79".
+    constexpr std::string_view kOldEnding = "_79";
+    const std::string_view tl = TrimView(live), ts = TrimView(saved);
+    return !tl.empty() && ts.size() == tl.size() + kOldEnding.size() &&
+           ts.substr(tl.size()) == kOldEnding && EqualsAsciiCI(tl, ts.substr(0, tl.size()));
+}
+
 const char* RarityName(int rarity) {
     switch (rarity) {
         case 0: return Key("rarity_lower_normal");
@@ -453,10 +462,12 @@ namespace {
 
 // Stack count of a buff (0 = not present). Aggregated lists carry one entry with
 // the stacks in `charges`; the raw list may repeat the buff: the larger wins.
+// `name` is the user's saved name (BuffNameEquals: one saved with the old "_79"
+// ending still counts the buff).
 int BuffStacks(const std::vector<BuffInfo>& buffs, std::string_view name) {
     int stacks = 0, entries = 0;
     for (const auto& b : buffs) {
-        if (!NameEquals(b.name, name)) continue;
+        if (!BuffNameEquals(b.name, name)) continue;
         ++entries;
         stacks = (std::max)(stacks, (std::max)(b.charges, 1));
     }

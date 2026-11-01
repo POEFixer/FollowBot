@@ -42,6 +42,11 @@ const char* RarityName(int rarity);   // a key: "normal", "magic", "rare", "uniq
 // Trimmed, ASCII case-insensitive name equality (buff / skill ids); empty never matches.
 bool NameEquals(std::string_view a, std::string_view b);
 
+// A live buff name against a buff name the user saved: NameEquals, or the live
+// name + "_79" equals the saved one (POEFixer 375 and older showed every buff
+// name with that stray ending; 376 shows the plain id). Buffs only, never skills.
+bool BuffNameEquals(std::string_view live, std::string_view saved);
+
 // --- moving / standing still -------------------------------------------------
 // From the character's recent positions (one sample per tick) and its action
 // flags (0x1080 = running, Actor action flags).

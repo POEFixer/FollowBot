@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Buff names saved with the old "_79" ending keep matching after POEFixer 376 shows plain buff ids.
+
 ## 1.0.3
 
 - Built with the current plugin SDK: a controller that is not XInput reports no port (-1) even when ready.

@@ -1,6 +1,6 @@
 # Follow Bot
 
-Current version: 1.0.3
+Current version: 1.0.4
 
 Requires POE2Fixer 365 or newer.
 
