@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5
+
+- Built with the current plugin SDK headers (desktop 396: the Well of Souls offers; desktop 395: merchant tab listings and item granted skills). Nothing changes in what the plugin does.
+
 ## 1.0.4
 
 - Buff names saved with the old "_79" ending keep matching after POEFixer 376 shows plain buff ids.
