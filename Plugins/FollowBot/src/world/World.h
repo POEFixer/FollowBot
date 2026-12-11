@@ -177,7 +177,7 @@ struct SelfState {
     float     hpPct = 0.f, esPct = 0.f, mpPct = 0.f;  // 0..100
     int       hpCur = 0, hpMax = 0, esCur = 0, esMax = 0, mpCur = 0, mpMax = 0;
     bool      dead = false;
-    uint32_t  actionFlags = 0;   // Actor action flags (0x400 using ability, 0x1080 running)
+    uint32_t  actionFlags = 0;   // Actor action flags, raw (0x800 using an ability since PoE2 1.0; 0x1080 running)
     int       animationId = 0;
     std::string name;            // character name, UTF-8
 };
