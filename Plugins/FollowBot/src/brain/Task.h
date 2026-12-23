@@ -57,6 +57,7 @@ struct WorldRequests {
     bool flasks = false;            // belt flasks / charms
     bool interactablesNow = false;  // refresh interactables on the next tick
     bool groundItems = false;       // ground items every 150 ms (else every 500 ms)
+    bool stashSearch = false;       // a stash run looks for its stash: the host's wider scan (StashSearch.h)
 
     void Clear() { *this = WorldRequests{}; }
 };
@@ -94,10 +95,13 @@ struct BotMemory {
     } trip;
     // Follow.
     uint64_t leaderIdleSinceMs = 0;   // the leader has not moved since (0 = moving / unknown)
+    uint64_t crossedVanishMs = 0;     // the vanish (VanishInfo.atMs) we followed to another part of this same area:
+                                      // his last position is on the side we left
     // Requests from tasks to the plugin.
     bool        stopRequested = false;   // stop the bot (death limit, emergency exit, ...)
     LocText     stopReason;
-    LocText     lastError;
+    LocText     lastError;               // shown for a while (NoteError)
+    uint64_t    lastErrorMs = 0;
     std::string currentRule;             // the last skill rule that fired (its user label)
 
     bool IsBlacklisted(uint32_t id, uint64_t now) const {
@@ -105,6 +109,10 @@ struct BotMemory {
         return it != lootBlacklist.end() && now < it->second;
     }
     void Blacklist(uint32_t id, uint64_t until) { lootBlacklist[id] = until; }
+    void NoteError(LocText what, uint64_t now) {
+        lastError = std::move(what);
+        lastErrorMs = now;
+    }
     void RequestStop(LocText why) {
         stopRequested = true;
         stopReason = std::move(why);

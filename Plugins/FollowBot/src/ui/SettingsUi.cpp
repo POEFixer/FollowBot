@@ -209,6 +209,7 @@ void FollowBotPlugin::DrawTabGeneral() {
     if (Check(I18n::Tr("general_click_to_move"), "clickToMove", &f.clickToMove, I18n::Tr("general_click_to_move_tip")))
         MarkDirty();
     if (f.moveKey == 0 && !f.clickToMove) ui::Warning(I18n::Tr("general_no_move_key"));
+    Hint(I18n::Tr("general_input_method"));
     PluginUi::EndCard();
     ImGui::Spacing();
 

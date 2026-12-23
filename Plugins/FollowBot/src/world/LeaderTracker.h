@@ -8,6 +8,8 @@
 // while our own area counter is unchanged. Classification at the vanish
 // moment, in this order:
 //   Died        his last HP was 0;
+//   OutOfRange  he was within outOfRangeCells of us and his last position no
+//               longer is: we were moved away (a respawn), he did not leave;
 //   Transition / BossArena / Portal
 //               the nearest object of those kinds within vanishRadius of his
 //               last position, or within 3 cells of his action destination /
@@ -16,12 +18,18 @@
 //               entity range), his last position must be within
 //               farVanishRadius of the object (or the destination test hold);
 //   Checkpoint / Waypoint
-//               the same test for those kinds (only when no travel object
-//               qualified: following through is cheap to retry, missing a
-//               transition is not);
+//               the same test for those kinds, when no travel object qualified
+//               (a transition is large and clicked from several cells away: it
+//               wins over a nearer waypoint), or a nearer one than a portal he
+//               neither stood at (portalNearCells) nor was heading to;
 //   OutOfRange  his last distance from us was >= outOfRangeCells;
 //   Unknown     otherwise.
 // Reappearance clears the vanish.
+//
+// Stairs, lifts and arena entrances lead to another place of the same area, often
+// still in sight: a position that jumps from next to a transition - between two
+// sightings, or from where he vanished - is noted in LeaderState.jumps with that
+// transition. Not when he was dead, and not between two checkpoints / waypoints.
 #pragma once
 
 #include "World.h"
@@ -32,13 +40,14 @@
 namespace fb {
 
 struct LeaderParams {
-    std::string name;                // UTF-8 character name
+    std::string name;                // UTF-8 character name, already cleaned (CharacterName); "" = not set
     bool  caseInsensitive = true;
     bool  autoPick = false;          // the only other player, when exactly one is present
     float vanishRadius = 10.f;
     float outOfRangeCells = 125.f;
     float farVanishRadius = 3.f;     // beyond outOfRangeCells: his last position this close to the object
     float destNearObjectCells = 3.f;
+    float portalNearCells = 4.f;     // a portal is clicked from right next to it
     float teleportCells = 40.f;      // a jump this large in one tick resets the velocity
     float emaAlpha = 0.3f;
     int   vanishMinTicks = 2;
@@ -64,6 +73,7 @@ struct VanishInputs {
     Vec2  lastGrid;
     float lastDistance = 0.f;
     bool  lastDead = false;
+    bool  weLeft = false;            // our own position moved out of his range since
     bool  hasActionDest = false;
     Vec2  actionDest;
     bool  hasRouteEnd = false;
@@ -81,6 +91,9 @@ public:
     const LeaderState& State() const { return m_state; }
 
 private:
+    void NoteJump(uint64_t nowMs, const PlayerInfo& info, const std::vector<Interactable>& interactables,
+                  const LeaderParams& p);
+
     LeaderState m_state;
     int         m_missingTicks = 0;
     uint64_t    m_missingSinceMs = 0;

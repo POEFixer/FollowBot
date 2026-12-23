@@ -40,6 +40,13 @@ bool SendUnicodeText(const std::wstring& text);
 
 // Physical/logical state (GetAsyncKeyState high bit).
 bool IsKeyDown(int vk);
+// Both bits of one GetAsyncKeyState call: down now, and pressed since the last read
+// of this key (the read clears that mark, so two calls would lose it).
+struct KeyPoll {
+    bool down = false;
+    bool pressed = false;
+};
+KeyPoll PollKey(int vk);
 // Releases Shift / Ctrl / Alt when they read as held (before typing a command,
 // so a stuck modifier does not turn Enter into Ctrl+Enter).
 void ReleaseHeldModifiers();

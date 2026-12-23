@@ -44,6 +44,15 @@ float EvidenceDistance(const Interactable& it, const VanishInputs& in, const Lea
     return best;
 }
 
+// Whether a checkpoint or waypoint nearer to him explains the vanish better than
+// this portal: a portal is clicked from right next to it, so one he neither stood
+// at nor was heading to is just standing around (map portals left open).
+bool WarpBeatsPortal(const Interactable& portal, const Interactable& warp, const VanishInputs& in, const LeaderParams& p) {
+    const float d = Dist(portal.grid, in.lastGrid);
+    if (d <= p.portalNearCells || Dist(warp.grid, in.lastGrid) >= d) return false;
+    return !(in.hasActionDest && Dist(portal.grid, in.actionDest) <= p.destNearObjectCells);
+}
+
 VanishKind KindFor(InteractKind k) {
     switch (k) {
         case InteractKind::AreaTransition: return VanishKind::Transition;
@@ -67,6 +76,10 @@ VanishInfo ClassifyVanish(const VanishInputs& in, const std::vector<Interactable
         v.kind = VanishKind::Died;
         return v;
     }
+    if (in.weLeft) {
+        v.kind = VanishKind::OutOfRange;
+        return v;
+    }
     // Already at the edge of our entity range: he may just have walked out of it
     // next to an object he never used. Only stronger evidence counts then - his
     // destination / route end at the object, or his last position right on it.
@@ -77,14 +90,18 @@ VanishInfo ClassifyVanish(const VanishInputs& in, const std::vector<Interactable
     const Interactable* bestWarp = nullptr;
     float bestWarpD = 1e9f;
     for (const Interactable& it : interactables) {
-        const bool travel = IsTravelKind(it.kind);
-        const bool warp = IsWarpKind(it.kind);
-        if (!travel && !warp) continue;
+        if (!IsWarpKind(it.kind)) continue;
+        const float d = EvidenceDistance(it, in, p, lastRadius);
+        if (d >= 0.f && d < bestWarpD) { bestWarpD = d; bestWarp = &it; }
+    }
+    for (const Interactable& it : interactables) {
+        if (!IsTravelKind(it.kind)) continue;
         if (it.kind == InteractKind::Portal && !(it.open && it.targetable)) continue;
         const float d = EvidenceDistance(it, in, p, lastRadius);
-        if (d < 0.f) continue;
-        if (travel && d < bestTravelD) { bestTravelD = d; bestTravel = &it; }
-        if (warp && d < bestWarpD) { bestWarpD = d; bestWarp = &it; }
+        if (d < 0.f || d >= bestTravelD) continue;
+        if (it.kind == InteractKind::Portal && bestWarp && WarpBeatsPortal(it, *bestWarp, in, p)) continue;
+        bestTravelD = d;
+        bestTravel = &it;
     }
     const Interactable* pick = bestTravel ? bestTravel : bestWarp;
     if (pick) {
@@ -107,6 +124,39 @@ void LeaderTracker::Reset() {
     m_haveArea = false;
 }
 
+// Seen now, and last seen in this same area: did he get here through a transition of it?
+void LeaderTracker::NoteJump(uint64_t nowMs, const PlayerInfo& info, const std::vector<Interactable>& interactables,
+                             const LeaderParams& p) {
+    const Vec2 from = m_state.lastGrid;
+    if (m_state.lastDead || info.dead || info.name != m_state.info.name) return;
+    const Interactable* used = nullptr;
+    const VanishInfo& v = m_state.vanish;
+    if (v.active) {
+        // He was gone for a while: the vanish already says which transition explains it.
+        if (v.kind != VanishKind::Transition && v.kind != VanishKind::BossArena) return;
+        if (Dist(from, info.grid) < kJumpCells) return;
+        for (const Interactable& it : interactables)
+            if (it.id == v.interactableId) used = &it;
+    } else if (PositionJumped(from, info.grid, nowMs - m_state.lastSeenMs)) {
+        float best = p.vanishRadius;
+        for (const Interactable& it : interactables) {
+            if (it.kind != InteractKind::AreaTransition && it.kind != InteractKind::BossArena) continue;
+            const float d = Dist(it.grid, from);
+            if (d <= best) { best = d; used = &it; }
+        }
+    }
+    if (!used) return;
+    // From one checkpoint or waypoint to another: he warped.
+    auto warpAt = [&](const Vec2& at) {
+        for (const Interactable& it : interactables)
+            if (IsWarpKind(it.kind) && Dist(it.grid, at) <= p.vanishRadius) return true;
+        return false;
+    };
+    if (warpAt(from) && warpAt(info.grid)) return;
+    if (m_state.jumps.size() >= kMaxLeaderJumps) m_state.jumps.erase(m_state.jumps.begin());
+    m_state.jumps.push_back({nowMs, used->id, used->kind, used->grid, from});
+}
+
 void LeaderTracker::Update(uint64_t nowMs, uint32_t areaCounter, const Vec2& selfGrid, const LeaderObservation& obs,
                            const std::vector<Interactable>& interactables, const LeaderParams& p) {
     m_state.configured = !p.name.empty() || p.autoPick;
@@ -123,6 +173,7 @@ void LeaderTracker::Update(uint64_t nowMs, uint32_t areaCounter, const Vec2& sel
         m_state.hasActionDest = false;
         m_state.velocity = {};
         m_state.speed = 0.f;
+        m_state.jumps.clear();
     }
 
     if (obs.found) {
@@ -140,6 +191,7 @@ void LeaderTracker::Update(uint64_t nowMs, uint32_t areaCounter, const Vec2& sel
         }
         m_state.speed = Length(m_state.velocity);
         if (m_state.speed > 0.5f) m_state.heading = Normalize(m_state.velocity);
+        if (m_state.lastSeenMs != 0 && m_state.lastSeenArea == areaCounter) NoteJump(nowMs, info, interactables, p);
         m_havePrev = true;
         m_prevGrid = info.grid;
         m_prevMs = nowMs;
@@ -186,6 +238,7 @@ void LeaderTracker::Update(uint64_t nowMs, uint32_t areaCounter, const Vec2& sel
         in.lastGrid = m_state.lastGrid;
         in.lastDistance = m_state.lastDistance;
         in.lastDead = m_state.lastDead;
+        in.weLeft = m_state.lastDistance < p.outOfRangeCells && Dist(m_state.lastGrid, selfGrid) >= p.outOfRangeCells;
         in.hasActionDest = m_state.hasActionDest;
         in.actionDest = m_state.actionDest;
         in.hasRouteEnd = !m_state.route.empty();

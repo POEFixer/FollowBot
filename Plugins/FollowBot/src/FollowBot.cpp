@@ -6,6 +6,7 @@
 #include "../../../POEFixer/plugin_sdk/PluginUi.h"
 #include "common/Clock.h"
 #include "config/Profiles.h"
+#include "input/HotkeyPoll.h"
 #include "input/Win32Input.h"
 
 #include <algorithm>
@@ -152,6 +153,8 @@ void FollowBotPlugin::OnDisable() {
     m_frameTok = {};
     m_running = false;
     StopWorker();          // joined: no host call and no input from the worker after this
+    CancelDebugWalk();     // a walk asked for or running must not start again with the next enable
+    m_job = 0;
     m_act.ReleaseAll();
     m_activity.Stop();
     ctx()->Overlay.SetIncludeSleepingEntities(false);
@@ -225,16 +228,13 @@ void FollowBotPlugin::FrameTick() {
 }
 
 void FollowBotPlugin::UpdateHotkeys(uint64_t now) {
-    if (m_waitReleaseVk != 0 && !win::IsKeyDown(m_waitReleaseVk)) m_waitReleaseVk = 0;
     const HotkeySettings& hk = m_settings.global.hotkeys;
     const bool front = ctx()->Game.IsForeground();   // the game or the overlay
     const bool capturing = PluginUi::IsCapturingHotkey();
-    auto down = [&](int vk) {
-        return vk != 0 && vk != m_waitReleaseVk && front && !capturing && win::IsKeyDown(vk);
-    };
+    const HotkeyPoll poll = HotkeyPoll::Read(front && !capturing, m_waitReleaseVk);
     const int keys[4] = {hk.startStop, hk.pause, hk.holdOverride, hk.stashNow};
     bool now4[4];
-    for (int i = 0; i < 4; ++i) now4[i] = down(keys[i]);
+    for (int i = 0; i < 4; ++i) now4[i] = poll.Down(keys[i]);
     // A debug walk runs while the bot is stopped: Start / Stop and Pause end the
     // walk (never start the full bot over it).
     const bool debugWalk = m_debugActive.load() || m_debugWalkKind.load() >= 0;
@@ -272,7 +272,7 @@ bool FollowBotPlugin::InputAllowed() const {
     // (the UserActivity gate holds from the next tick).
     const int pauseMs = m_activityPauseMs.load();
     const uint64_t activity = m_activity.LastActivityMs();
-    if (pauseMs > 0 && activity != 0 && ElapsedMs(NowMs(), activity) < static_cast<uint64_t>(pauseMs)) return false;
+    if (pauseMs > 0 && activity > m_overrideReleasedMs.load() && ElapsedMs(NowMs(), activity) < static_cast<uint64_t>(pauseMs)) return false;
     const uint64_t beat = m_heartbeatMs.load();
     return beat != 0 && NowMs() - beat <= kHeartbeatTimeoutMs;
 }
@@ -408,12 +408,13 @@ void FollowBotPlugin::Tick() {
 
     // World.
     BuildParams bp;
-    bp.leader.name = p.follow.leaderName;
+    bp.leader.name = CharacterName(p.follow.leaderName);
     bp.leader.caseInsensitive = p.follow.leaderCaseInsensitive;
     bp.leader.autoPick = p.follow.leaderAuto;
     bp.leader.vanishRadius = p.travel.vanishRadius;
     bp.leader.outOfRangeCells = p.travel.outOfRangeCells;
     bp.botActive = m_running.load() || m_debugActive.load() || m_debugWalkKind.load() >= 0;
+    bp.guildStash = p.stash.target == StashTarget::Guild;
     WorldRequests req = m_req;
     if (m_uiWantsSkills.load()) {
         req.skills = true;
@@ -446,9 +447,9 @@ void FollowBotPlugin::Tick() {
         if (running) {
             m_brain.OnStart(bc);
             m_stashSeen = m_stashNowCount.load();
-            const LocText leader = !p.follow.leaderName.empty() ? TrF("text_verbatim", {{"text", p.follow.leaderName}})
-                                   : p.follow.leaderAuto        ? Tr("log_leader_auto")
-                                                                : Tr("common_none");
+            const LocText leader = !bp.leader.name.empty() ? TrF("text_verbatim", {{"text", bp.leader.name}})
+                                   : p.follow.leaderAuto   ? Tr("log_leader_auto")
+                                                           : Tr("common_none");
             m_log.Add(LogCat::General, TrF("log_started", {{"profile", p.name}, {"leader", leader}}));
         } else {
             m_brain.OnStop(bc);
@@ -517,6 +518,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* p) { delete p; }
 POEFIXER_PLUGIN_INFO(
     "FollowBot",
     "Follow Bot",
-    "1.0.6",
+    "1.0.7",
     "POEFixer",
     "A follower that keeps up with your leader through areas and portals, fights, loots and stashes by your rules, and recovers from getting stuck.")

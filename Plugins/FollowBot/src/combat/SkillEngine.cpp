@@ -232,8 +232,7 @@ void SkillEngine::BuildFrame(BotContext& ctx) {
     const SafeRect safe = MakeSafeRect(w.proj.screenW, w.proj.screenH);
     ClassifyMonsters(w.monsters, w.proj, safe, &sk.monsterBlacklist, &m_targetableState, sk.skipUntargetable, m_views,
                      m_usable, m_aimable);
-    const CombatState cs =
-        ComputeCombat(w.monsters, m_usable, f.self, f.leaderVisible, f.leader, sk.combatRadius, sk.leashRadius);
+    const CombatState cs = ComputeCombat(w.monsters, m_usable, f);
     f.inCombat = cs.inCombat;
     f.hostiles = cs.hostiles;
 

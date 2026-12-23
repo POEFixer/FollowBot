@@ -109,6 +109,25 @@ inline std::string Trim(std::string_view s) {
     return std::string(s.substr(b, e - b));
 }
 
+// A character name as typed or pasted from the chat: without the white space around it (the
+// no-break and the full-width space too) and without the chat's leading '@'. "" = no name.
+inline std::string CharacterName(std::string_view s) {
+    static constexpr std::string_view kSpaces[] = {" ", "\t", "\r", "\n", "\xC2\xA0", "\xE3\x80\x80"};
+    auto strip = [&s] {
+        for (bool again = true; again;) {
+            again = false;
+            for (const std::string_view sp : kSpaces) {
+                if (StartsWith(s, sp)) { s.remove_prefix(sp.size()); again = true; }
+                if (EndsWith(s, sp)) { s.remove_suffix(sp.size()); again = true; }
+            }
+        }
+    };
+    strip();
+    if (StartsWith(s, "@")) s.remove_prefix(1);
+    strip();
+    return std::string(s);
+}
+
 // Splits on newlines and commas, trims, drops empty entries (name list fields).
 inline std::vector<std::string> SplitList(std::string_view s) {
     std::vector<std::string> out;

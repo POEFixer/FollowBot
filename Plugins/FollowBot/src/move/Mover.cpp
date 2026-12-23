@@ -21,9 +21,29 @@ const char* MoveStatusName(MoveStatus s) {
     return "?";
 }
 
+namespace {
+// After a dodge, a sprint or an activation click the character may still be on
+// its way from that: its steps say nothing about the Move key.
+constexpr uint64_t kOtherMoveMs = 1000;
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------
+
+void MoveKeyProof::Observe(uint64_t now, const Vec2& pos, bool held, bool alone) {
+    if (!held) {
+        m_held = false;
+        return;
+    }
+    if (m_held) m_heldMs += now - m_lastMs;
+    if (!m_held || Dist(pos, m_last) > kJumpCells) m_start = m_from = pos;
+    else if (!alone) m_from = pos;
+    m_held = true;
+    m_last = pos;
+    m_lastMs = now;
+    if (Dist(pos, m_from) >= kWalkCells || Dist(pos, m_start) >= kCarriedCells) m_walked = true;
+}
 
 Vec2 Mover::PickLookahead(const std::vector<Vec2>& path, const Vec2& player, float lookahead,
                           const std::function<bool(const Vec2&, const Vec2&)>& los) {
@@ -96,6 +116,10 @@ void Mover::BeginTick(const World& w, uint64_t now) {
         m_area = w.gate.areaCounter;
         m_haveArea = true;
     }
+    m_tickMs = now;
+    if (m_sprinting) m_otherMoveMs = now;
+    m_keyProof.Observe(now, w.self.grid, m_moving && w.self.valid,
+                       m_otherMoveMs == 0 || now - m_otherMoveMs >= kOtherMoveMs);
     if (!m_ignited) {
         if (Dist(w.self.grid, m_zoneInPos) > 1.5f) m_ignited = true;
         if (now - m_zoneInMs >= static_cast<uint64_t>(m_p.ignitionTimeoutMs)) m_ignited = true;
@@ -140,6 +164,7 @@ ActResult Mover::Dodge(const World& w, const Vec2& dirGrid, Actuator& act) {
     const Vec2 cursor = CursorToward(playerScreen, aimScreen, 200.f, safe);
     const ActResult r = act.MoveCursor(cursor);
     if (r != ActResult::Ok) return r;
+    m_otherMoveMs = m_tickMs;
     return act.TapKey(vk, 40);
 }
 
@@ -179,6 +204,7 @@ MoveStatus Mover::AimAndHold(const World& w, const Vec2& lookaheadGrid, bool isG
         const ActResult r = act.UiClick(below, VK_LBUTTON, false);
         if (r == ActResult::Aborted) return MoveStatus::Aborted;
         m_needActivation = false;
+        m_otherMoveMs = now;
         m_lastAimMs = 0;
         return MoveStatus::Activating;
     }

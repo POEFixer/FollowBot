@@ -69,6 +69,8 @@ public:
     void AddBlock(const Vec2& center, int radius, uint64_t untilMs);
     // Drops expired blocks; true when something changed.
     bool Expire(uint64_t nowMs);
+    // Drops every temporary block (door cells stay); true when there was one.
+    bool DropBlocks();
     bool IsBlocked(int x, int y) const;
     const std::vector<Block>& Blocks() const { return m_blocks; }
 

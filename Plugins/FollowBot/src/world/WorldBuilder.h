@@ -6,15 +6,19 @@
 // monsters every tick (type-filtered snapshot); ground items every 150 ms when
 // requested, else 500 ms; interactables every 250 ms and at once after an area
 // change (AreaTransition, Renderable, NPC snapshots); the leader's route every
-// 100 ms; inventories every 200 ms when requested, else 400 ms (Inventory.Scan,
-// read >= 80 ms later); the walkable grid when its Data() pointer changes
+// 100 ms; the item panels every 200 ms when requested, else 400 ms (a full
+// Inventory.Scan, read >= 80 ms later), the backpack every 500 ms / 1 s while the
+// inventory is closed (InventoryScan.h); the walkable grid when its Data() pointer changes
 // (polled every 250 ms; the host parses a new area's grid after the area
 // event); skills / own buffs every 250 ms and leader buffs every 500 ms, only
 // while requested.
 #pragma once
 
+#include "HiddenMonsters.h"
 #include "Interactables.h"
+#include "InventoryScan.h"
 #include "LeaderTracker.h"
+#include "StashSearch.h"
 #include "World.h"
 
 #include <cstdint>
@@ -33,9 +37,11 @@ struct BuildParams {
     LeaderParams leader;
     float monsterRange = 150.f;   // cells
     float itemRange = 120.f;
-    // The bot runs (or a debug walk): in town / hideout the host's wider entity
-    // scan and its stash-object list are requested (host 365+), never otherwise.
+    // The bot runs (or a debug walk): only then, and only while it looks for a
+    // stash in town / hideout, the host's wider entity scan and its stash-object
+    // list are requested (host 365+, StashSearch.h).
     bool  botActive = false;
+    bool  guildStash = false;     // the profile stashes into the guild stash
 };
 
 class WorldBuilder {
@@ -54,10 +60,11 @@ private:
     void BuildInteractables(World& w, uint64_t now);
     void BuildItems(World& w);
     void BuildInventory(World& w, bool fast, uint64_t now);
+    void ReadBackpack(uint32_t area);
     void BuildNav(World& w, uint64_t now);
     void BuildRequested(World& w, const WorldRequests& req, uint64_t now);
-    void UpdateScanFlags(const GameGate& g, bool botActive);
-    void MergeStashObjects(std::vector<Interactable>& visible);
+    void UpdateScanFlags(const GameGate& g, const BuildParams& p, bool runNeedsStash, uint64_t now);
+    void MergeStashObjects(std::vector<Interactable>& visible, uint64_t now);
 
     const PluginSDK::Context* m_sdk = nullptr;
     LeaderTracker      m_leader;
@@ -66,6 +73,8 @@ private:
     uint32_t m_area = 0;
     bool     m_haveArea = false;
 
+    HiddenMonsters m_hiddenMonsters;
+
     std::vector<GroundItem> m_items;
     uint64_t m_lastItemsMs = 0;
 
@@ -73,6 +82,7 @@ private:
     // on transitions; m_scanFlagsSent false = unknown (sent on the next Build).
     uint32_t m_scanFlags = 0;
     bool     m_scanFlagsSent = false;
+    StashSearch m_stashSearch;
     uint64_t m_stashDiagSig = 0;   // what the Stash tab's diagnostics last got
     uint64_t m_occMask = ~0ull;    // backpack occupancy the diagnostics last got
 
@@ -80,9 +90,7 @@ private:
     uint64_t m_lastRouteMs = 0;
     uint32_t m_routeLeaderId = 0;
 
-    // Inventory: scan requested at m_scanMs, read once m_scanMs + 80 passed.
-    uint64_t m_scanMs = 0;
-    bool     m_scanPending = false;
+    InventoryScans m_scans;
     InventoryState m_inv;
 
     // Walkable grid.

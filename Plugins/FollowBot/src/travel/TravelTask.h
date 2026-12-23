@@ -3,26 +3,40 @@
 //
 // Contract (the Brain relies on it):
 //  - WantsToStart: the leader vanished (w.leader.vanish.active) with a kind the
-//    settings allow following through (Transition: followTransitions,
-//    BossArena: enterBossArenas, Portal: followPortals and a plausible portal
-//    kind, see TravelLogic.h), our area counter has not changed since, and this
-//    vanish (its atMs) has not already ended in Done / Failed. Never pre-clicks:
-//    only after a vanish. A travel aborted by a hold or a preemption resumes
+//    settings allow following through (Transition / BossArena:
+//    followTransitions, Portal: followPortals and a plausible portal kind, see
+//    TravelLogic.h), our area counter has not changed since, and this vanish
+//    (its atMs) has not already ended in Done / Failed. Never pre-clicks: only
+//    after he went through. A travel aborted by a hold or a preemption resumes
 //    for the same vanish with the attempts it has left (bounded).
+//    Or, while he stays in sight: his position jumped away from next to a
+//    transition (LeaderState.jumps) to ground no walking route leads to, and we
+//    can walk to that transition. Decided once per jump, when the transition can
+//    be clicked; a blink skill next to an exit also jumps, but to ground we can
+//    walk on.
+//    Or, after a death (OnRevived): we came back to life before a transition of
+//    this area we had followed him through, and he is still beyond it. Once per
+//    revival.
 //  - Start: takes w.leader.vanish as the target (interactableId, re-resolved by
 //    id every tick; falls back to the nearest usable interactable of the same
 //    kind to the leader's last position within fallbackRadius, e.g. another
 //    map-device portal). An object not in our entity list yet (remembered or
-//    not seen) is walked toward until it shows up.
+//    not seen) is walked toward until it shows up. After a jump in sight only
+//    the very transition he used is taken.
 //  - Tick: WorldClick (approach to interactRange, dwell hover, press) -> wait
-//    up to areaChangeTimeoutMs for OUR area counter to change -> Done. No change
+//    up to areaChangeTimeoutMs for OUR area counter to change, or for our own
+//    position to jump (stairs, a lift: the area stays the same) -> Done. Neither
 //    -> re-approach with a slightly different aim and retry (maxAttempts).
 //    Failure -> Failed with FailReason(); the Brain then lets FollowTask seek
 //    the last position. With seekOnFailure off the task instead stays Running,
 //    holding still where it is with the reason, until the leader shows up again,
 //    a new vanish happens or our area changes.
 //  - Done also when our area changed for any reason or the leader is in sight
-//    again (FollowTask takes over: reacquire after a zone change).
+//    again (FollowTask takes over: reacquire after a zone change) - unless he is
+//    in sight on ground we cannot walk to: then he took a transition of this
+//    area, and the travel goes on. An area change after such a click is a
+//    failure: he is still in the old area, and that object is not taken for his
+//    way again.
 //  - KeepThroughHold: Loading (the loading screen after the click is the goal)
 //    and PanelUnknown (the inventory listing restarts after a zone change).
 //  - AllowsCasts: Flask always; Self only while walking (never around the click
@@ -30,9 +44,11 @@
 #pragma once
 
 #include "../brain/Task.h"
+#include "TravelLogic.h"
 #include "WorldClick.h"
 
 #include <string>
+#include <vector>
 
 namespace fb {
 
@@ -72,6 +88,9 @@ public:
         return r == GateReason::Loading || r == GateReason::PanelUnknown;
     }
 
+    // The Brain: the character lives again, whoever respawned it.
+    void OnRevived(BotContext& ctx);
+
     const LocText& FailReason() const { return m_fail; }
 
     // Thread-safe copy of the diagnostics (render thread).
@@ -81,6 +100,18 @@ private:
     enum class Phase : uint8_t { Idle = 0, Seek, Click, WaitArea, Stranded };
     enum class Walk : uint8_t { Moving = 0, Arrived, Unreachable, Stuck, NoKey, Waiting };
 
+    bool CanCross(const BotContext& ctx) const;
+    bool WantsToCross(BotContext& ctx);
+    bool WantsToCrossAgain(BotContext& ctx);
+    void NoteCrossing(const BotContext& ctx);
+    void ForgetCrossingsFromHere(const BotContext& ctx);
+    void GiveUpInterrupted(BotContext& ctx, VanishKind kind);
+    travel::Route RouteToLeader(const BotContext& ctx) const;
+    bool LeaderCutOff(const BotContext& ctx) const { return RouteToLeader(ctx) == travel::Route::No; }
+    bool TookAnotherWay(const BotContext& ctx) const;
+    bool SelfJumped(const World& w, uint64_t now);
+    bool LedOutBefore(const World& w, const Vec2& object) const;
+    void NoteLedOut();
     TaskStatus Finish(BotContext& ctx, TaskStatus st, const LocText& why);
     TaskStatus AttemptFailed(BotContext& ctx, const LocText& why, uint64_t pauseMs = 350);
     void BeginClick(BotContext& ctx, const Interactable& it);
@@ -94,7 +125,7 @@ private:
     WorldClick  m_click;
     LocText     m_fail;
     Phase       m_phase = Phase::Idle;
-    // The vanish being followed.
+    // The vanish (or the jump in sight) being followed.
     uint64_t     m_vanishAtMs = 0;          // the vanish this state belongs to
     uint64_t     m_finishedVanishAtMs = 0;  // ended in Done / Failed: never started again
     uint64_t     m_skipLoggedAtMs = 0;      // "not followed" logged for this vanish
@@ -106,6 +137,29 @@ private:
     Vec2         m_anchor;                  // where his object stood / his last position
     Vec2         m_leaderLast;
     uint32_t     m_startArea = 0;
+    std::string  m_startHash;
+    float        m_reach = 0.f;             // cells: another object this close to his last position may be used instead
+    // Following him inside this area while he is in sight.
+    bool         m_inSight = false;
+    LeaderJump   m_jump;                    // the one WantsToStart chose (atMs 0 = none)
+    uint64_t     m_jumpsDoneMs = 0;         // his jumps up to this one are decided
+    uint64_t     m_jumpsLookMs = 0;         // the next look at one that could not be decided
+    bool         m_routeChecked = false;    // looked for a walking route once more before this click
+    std::string  m_ledOutHash;              // the transition that took us out of an area he was still in:
+    Vec2         m_ledOutGrid;              // area hash and position
+    // The transitions of this area we followed him through (atMs = that vanish or jump), the last one at the end;
+    // after a death the ones to take again.
+    std::vector<LeaderJump> m_crossings;
+    std::vector<LeaderJump> m_again;
+    uint32_t     m_crossingsArea = 0;
+    uint64_t     m_againLookMs = 0;
+    int          m_againLooks = 0;          // looks left
+    // Our own position, to see a click move us inside this area.
+    bool         m_haveSelf = false;
+    Vec2         m_selfGrid;
+    uint64_t     m_selfMs = 0;
+    bool         m_pressed = false;         // the click is on its way or done
+    bool         m_crossed = false;         // it moved us inside this area
     // Progress.
     int      m_attempts = 0;                // failed cycles (approach + click + wait)
     int      m_resumes = 0;                 // restarts after an abort, same vanish

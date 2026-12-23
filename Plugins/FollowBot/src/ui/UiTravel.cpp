@@ -35,7 +35,6 @@ void FollowBotPlugin::DrawTabTravel() {
                      I18n::Tr("travel_follow_other_portals_tip"));
     ImGui::EndDisabled();
     ImGui::Unindent();
-    changed |= Check(I18n::Tr("travel_follow_arenas"), "followArenas", &t.enterBossArenas, I18n::Tr("travel_follow_arenas_tip"));
     PluginUi::EndCard();
     ImGui::Spacing();
 
@@ -136,15 +135,12 @@ void FollowBotPlugin::DrawTabTravel() {
                             .c_str());
         }
         if (v) {
-            int transitions = 0, portals = 0, arenas = 0;
+            int transitions = 0, portals = 0;
             for (const auto& it : v->interactables) {
-                if (it.kind == InteractKind::AreaTransition) ++transitions;
+                if (it.kind == InteractKind::AreaTransition || it.kind == InteractKind::BossArena) ++transitions;
                 else if (it.kind == InteractKind::Portal) ++portals;
-                else if (it.kind == InteractKind::BossArena) ++arenas;
             }
-            Hint(I18n::TrF("travel_diag_known", {{"transitions", Num("%d", transitions)},
-                                                 {"portals", Num("%d", portals)},
-                                                 {"arenas", Num("%d", arenas)}})
+            Hint(I18n::TrF("travel_diag_known", {{"transitions", Num("%d", transitions)}, {"portals", Num("%d", portals)}})
                      .c_str());
         }
         PluginUi::EndDiagnostics();

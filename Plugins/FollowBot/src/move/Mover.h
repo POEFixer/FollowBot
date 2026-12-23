@@ -59,9 +59,38 @@ enum class MoveStatus : uint8_t {
 
 const char* MoveStatusName(MoveStatus s);
 
+// Whether the Move key has ever walked the character. A key that was held for a
+// while without a step is probably the wrong one (no "Move only" on that skill
+// slot). Pure (tested).
+class MoveKeyProof {
+public:
+    static constexpr int   kMinHeldMs = 2000;
+    static constexpr float kWalkCells = 1.f;
+    static constexpr float kCarriedCells = 12.f;   // farther than a dodge roll and a click carry him
+    static constexpr float kJumpCells = 5.f;       // in one tick: a portal, not a step
+
+    void Reset() { *this = MoveKeyProof{}; }
+    // Every tick. `held` = the key is down; `alone` = nothing else can be moving
+    // the character (no dodge roll, sprint or activation click a moment ago).
+    void Observe(uint64_t now, const Vec2& pos, bool held, bool alone);
+    bool NeverWalked() const { return !m_walked && m_heldMs >= kMinHeldMs; }
+
+private:
+    bool     m_walked = false;
+    bool     m_held = false;
+    Vec2     m_start;       // where this stretch of holding began
+    Vec2     m_from;        // where the key began to act alone in it
+    Vec2     m_last;
+    uint64_t m_lastMs = 0;
+    uint64_t m_heldMs = 0;
+};
+
 class Mover {
 public:
-    void Configure(const MoverParams& p) { m_p = p; }
+    void Configure(const MoverParams& p) {
+        if (p.moveKey != m_p.moveKey) m_keyProof.Reset();
+        m_p = p;
+    }
     const MoverParams& Params() const { return m_p; }
 
     // Call once per tick before any steering: tracks focus and zone changes
@@ -85,6 +114,8 @@ public:
     bool Sprinting() const { return m_sprinting; }
     bool IgnitionPending(uint64_t now) const;
     void RequestActivationClick() { m_needActivation = true; }
+    // The Move key was held and has not moved the character once.
+    bool MoveKeyNeverWalked() const { return !m_p.clickToMove && m_keyProof.NeverWalked(); }
 
     bool HasLookahead() const { return m_haveLookahead; }
     Vec2 Lookahead() const { return m_lookahead; }
@@ -125,6 +156,9 @@ private:
     bool     m_sprinting = false;
     uint64_t m_sprintStartMs = 0;
     uint64_t m_sprintStopMs = 0;
+    MoveKeyProof m_keyProof;
+    uint64_t m_tickMs = 0;
+    uint64_t m_otherMoveMs = 0;   // the last dodge, sprint or activation click
 };
 
 }  // namespace fb

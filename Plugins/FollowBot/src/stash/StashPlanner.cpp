@@ -37,7 +37,10 @@ std::vector<std::string> FoldKeepNames(const std::vector<std::string>& names) {
 bool MatchesKeepName(const BagItem& it, const std::vector<std::string>& foldedNames) {
     if (foldedNames.empty()) return false;
     const std::string base = FoldCase(it.baseName);
-    const std::string uniq = FoldCase(it.uniqueName);
+    // An identified magic or rare item carries its random name there ("Rune Grip"): not a name
+    // you listed. Rarity 0 with a name was not read, so the name counts.
+    const bool randomName = it.rarity == 1 || it.rarity == 2;
+    const std::string uniq = randomName ? std::string() : FoldCase(it.uniqueName);
     const std::string path = FoldCase(it.path);
     for (const auto& n : foldedNames) {
         if (n.empty()) continue;

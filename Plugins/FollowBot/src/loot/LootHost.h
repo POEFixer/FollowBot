@@ -12,7 +12,7 @@ namespace fb {
 struct ResolvedItem {
     std::string path;              // "Metadata/Items/..." (empty = not readable yet)
     std::string baseName;          // localized base type name, UTF-8 ("" = not readable yet)
-    std::string uniqueName;        // localized unique name (rarity 3 only), UTF-8
+    std::string uniqueName;        // unique name (rarity 3 only): English in every client language
     int         rarity = -1;       // 0..3, -1 unknown
     int         w = 0, h = 0;      // backpack size, 0 = unknown
     int         stack = 1;

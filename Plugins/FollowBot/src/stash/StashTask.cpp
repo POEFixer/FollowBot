@@ -23,6 +23,13 @@ static_assert(static_cast<int>(StashTask::Trigger::None) == static_cast<int>(Sta
 
 namespace {
 
+// The game's Escape menu is open. PoE2 1.0 with the mouse interface keeps the state
+// InGame and shows the menu as a panel: IsPaused knows both forms.
+bool GameMenuOpen(const PluginSDK::Context& sdk) {
+    const PluginSDK::Snapshot s = sdk.Game.GetSnapshot(PluginSDK::EntityType::Player);
+    return s.State == PluginSDK::GameState::Escape || s.IsPaused;
+}
+
 constexpr uint64_t kRunWatchdogMs = 240000;    // one run, portal trips excluded
 constexpr uint64_t kLocateTimeoutMs = 5000;    // the host builds its stash list a tick after the request
 constexpr uint64_t kGridWaitMs = 2000;         // for a readable backpack grid after the panel opened
@@ -36,7 +43,6 @@ constexpr uint64_t kHoldGapMs = 400;           // a longer gap between ticks = a
 constexpr uint64_t kListingStallMs = 5000;     // no new backpack listing this long during a deposit = fail
 constexpr uint64_t kStrandRetryMs = 5000;
 constexpr int      kStrandRetries = 3;
-constexpr int      kFailsPerArea = 3;
 constexpr int      kApproachTimeoutMs = 25000;
 constexpr uint32_t kStashMarkerColor = 0xFF40C0FFu;   // ImGui ABGR (amber)
 
@@ -110,6 +116,7 @@ bool StashTask::KeepThroughHold(GateReason r) const {
 void StashTask::SetPhase(BotContext& ctx, Phase p) {
     m_phase = p;
     m_phaseMs = ctx.now;
+    m_cursorCheck.Reset();
     switch (p) {
         case Phase::Locate:
             m_runStartMs = ctx.now;   // the watchdog counts the stash part only
@@ -157,6 +164,16 @@ void StashTask::Warn(BotContext& ctx, const LocText& text) {
     GlobalStashDiag().Update([&](StashDiagData& d) { StashDiag::AddWarning(d, text); });
 }
 
+CursorHold StashTask::CheckCursor(BotContext& ctx) {
+    if (!ctx.sdk) return CursorHold::Unknown;
+    if (!m_cursorCheck.Active()) m_cursorCheck.Begin(ctx.now);
+    const PluginSDK::InventorySnapshot s = ctx.sdk->Inventory.ReadSnapshot(kCursorInventoryId);
+    const bool ready = s.Ready && static_cast<uint32_t>(s.AreaChangeCounter) == ctx.w.gate.areaCounter;
+    const CursorHold h = m_cursorCheck.Judge(ctx.now, ready, s.ScanStamp, s.Value.Items.size());
+    if (h == CursorHold::Waiting && m_cursorCheck.ScanDue(ctx.now)) ctx.sdk->Inventory.Scan(kCursorInventoryId);
+    return h;
+}
+
 int StashTask::RarityOf(BotContext& ctx, const BagItem& it) {
     if (it.rarity >= 0) return it.rarity;
     for (const auto& e : m_rarity)
@@ -169,10 +186,14 @@ int StashTask::RarityOf(BotContext& ctx, const BagItem& it) {
 }
 
 void StashTask::BuildPlan(BotContext& ctx, const std::vector<BagItem>& items, DepositPlan& out) {
+    std::vector<BagItem> known = items;
     std::vector<ItemCategory> cats;
-    cats.reserve(items.size());
-    for (const auto& it : items) cats.push_back(ClassifyItem(it.path, RarityOf(ctx, it)));
-    out = PlanDeposit(items, cats, ctx.p.stash);
+    cats.reserve(known.size());
+    for (auto& it : known) {
+        it.rarity = RarityOf(ctx, it);
+        cats.push_back(ClassifyItem(it.path, it.rarity));
+    }
+    out = PlanDeposit(known, cats, ctx.p.stash);
 }
 
 void StashTask::PublishPlan(const DepositPlan& plan, uint64_t now) {
@@ -188,10 +209,10 @@ void StashTask::PublishPlan(const DepositPlan& plan, uint64_t now) {
 bool StashTask::SomethingToStash(BotContext& ctx) {
     const InventoryState& inv = ctx.w.inv;
     if (!inv.valid) return false;
-    if (m_trigStamp != 0 && inv.stamp == m_trigStamp) return m_trigSomething;
+    if (m_trigStamp != 0 && inv.itemsStamp == m_trigStamp) return m_trigSomething;
     DepositPlan p;
     BuildPlan(ctx, inv.items, p);
-    m_trigStamp = inv.stamp;
+    m_trigStamp = inv.itemsStamp;
     m_trigSomething = PlanItemCount(p) > 0;
     PublishPlan(p, ctx.now);
     return m_trigSomething;
@@ -292,13 +313,16 @@ bool StashTask::WantsToStart(BotContext& ctx) {
 
     const bool town = w.gate.isTown || w.gate.isHideout;
     BotMemory::StashTrip& trip = ctx.mem.trip;
-    if (trip.active && !town && !w.gate.areaId.empty() && w.gate.areaId == trip.originAreaId) {
-        ctx.log.Add(LogCat::Stash, TrF("log_stash_back_in", {{"area", w.gate.areaId}}));
+    const TripState ts = trip.active ? JudgeTrip(w, trip.originArea, trip.originAreaId) : TripState::Unfinished;
+    if (ts != TripState::Unfinished) {
+        ctx.log.Add(LogCat::Stash, ts == TripState::BackInMap    ? TrF("log_stash_back_in", {{"area", w.gate.areaId}})
+                                   : ts == TripState::LeaderHere ? Tr("log_stash_leader_here")
+                                                                 : Tr("log_stash_left_town"));
         trip = BotMemory::StashTrip{};
     }
     const bool tripPending = trip.active && town && w.gate.areaCounter != trip.originArea;
-    if (w.inv.valid && m_baselineUsed >= 0 && w.inv.usedCells < m_baselineUsed) m_baselineUsed = w.inv.usedCells;
-    if (m_failsInArea > 0 && m_failArea != w.gate.areaCounter) m_failsInArea = 0;
+    if (w.inv.valid) m_lastRun.Observe(w.inv.usedCells);
+    m_failures.Observe(w.gate.areaId);
     if (ctx.mem.stashBlocked && w.inv.valid && w.inv.usedCells < ctx.mem.stashBlockedUsedCells) {
         ctx.mem.stashBlocked = false;
         ctx.log.Add(LogCat::Stash, Tr("log_stash_room_again"));
@@ -320,8 +344,8 @@ bool StashTask::WantsToStart(BotContext& ctx) {
     in.leaderIdleOrAbsent = !w.leader.visible || m_leaderIdle.IdleFor(ctx.now, s.leaderIdleMs);
     in.hostilesNear = s.tripNoEnemyRadius > 0.f ? w.CountMonstersNear(w.self.grid, s.tripNoEnemyRadius) : 0;
     in.portalKeyBound = s.portalKey != 0;
-    in.coolingDown = ctx.now < m_retryAfterMs || m_failsInArea >= kFailsPerArea;
-    in.grewSinceLastRun = m_baselineUsed < 0 || in.usedCells > m_baselineUsed || in.inventoryFull;
+    in.coolingDown = ctx.now < m_retryAfterMs || m_failures.Exhausted();
+    in.grewSinceLastRun = m_lastRun.Grew(in.usedCells, in.inventoryFull);
     in.tripPending = tripPending;
     in.stashBlocked = ctx.mem.stashBlocked;
     in.somethingToStash = true;   // classified below, only when everything else passes
@@ -358,6 +382,7 @@ void StashTask::Start(BotContext& ctx) {
     m_ownsPanel = false;
     m_moved = m_skipped = 0;
     m_runLeftItems = false;
+    m_usedAfter = -1;
     m_warned.clear();
     m_plan = DepositPlan{};
     m_group = 0;
@@ -367,7 +392,7 @@ void StashTask::Start(BotContext& ctx) {
     m_clickMs = m_openMs = m_lastDepositClickMs = 0;
     m_cursorCheckPending = false;
     m_strandRetries = 0;
-    m_lastListingStamp = 0;
+    m_lastItemsStamp = 0;
     m_tripRun = m_pendingTrip;
     const bool town = w.gate.isTown || w.gate.isHideout;
     ctx.log.Add(LogCat::Stash, TrF("log_stash_run_started", {{"trigger", Tr(TriggerName(m_active))},
@@ -409,8 +434,10 @@ TaskStatus StashTask::Tick(BotContext& ctx) {
         if (m_escMs) m_escMs += gap;
         if (m_lastListingSeenMs) m_lastListingSeenMs += gap;
         m_cursorPlaced = false;
+        m_cursorCheck.Reset();   // you may have picked something up meanwhile
         if (gap >= 1000)
             ctx.log.Add(LogCat::Stash, TrF("log_stash_resumed", {{"seconds", Num("%.1f", static_cast<double>(gap) / 1000.0)}}));
+        if (m_phase == Phase::SelectTab || m_phase == Phase::Deposit) PlanAgain(ctx);
     }
     m_lastTickMs = now;
     ctx.req.inventoryFast = true;
@@ -479,6 +506,7 @@ TaskStatus StashTask::TickLocate(BotContext& ctx) {
     if (!w.gate.isTown && !w.gate.isHideout) return FailRun(ctx, Tr("stash_fail_not_town"));
     const Interactable* st = PickStashObject(w.interactables, m_guild, w.self.grid);
     if (!st) {
+        ctx.req.stashSearch = true;
         if (ctx.now - m_phaseMs < kLocateTimeoutMs) return TaskStatus::Running;
         return FailRun(ctx, TrF(w.gate.hostHasStashObjects ? Key("stash_fail_none_found") : Key("stash_fail_none_found_old_host"),
                                 {{"stash", Tr(DomainName(m_guild))}}));
@@ -508,7 +536,7 @@ TaskStatus StashTask::TickApproach(BotContext& ctx) {
         const TravelSettings& t = ctx.p.travel;
         const bool follows = (v.kind == VanishKind::Transition && t.followTransitions) ||
                              (v.kind == VanishKind::Portal && t.followPortals) ||
-                             (v.kind == VanishKind::BossArena && t.enterBossArenas);
+                             (v.kind == VanishKind::BossArena && t.followTransitions);
         if (v.active && follows && v.atMs != m_yieldedVanishMs) {
             m_yieldedVanishMs = v.atMs;
             ctx.log.Add(LogCat::Stash, TrF("log_stash_yield", {{"kind", Tr(VanishKindName(v.kind))}}));
@@ -575,16 +603,27 @@ TaskStatus StashTask::TickWaitOpen(BotContext& ctx) {
 TaskStatus StashTask::TickPrepare(BotContext& ctx) {
     const World& w = ctx.w;
     const InventoryState& inv = w.inv;
-    const bool ready = inv.valid && inv.stamp >= m_openMs && inv.backpack.valid && inv.backpack.cell > 1.f &&
-                       inv.cursorKnown;
+    if (inv.stamp > m_openMs && PanelGone(w))
+        return FailRun(ctx, TrF("stash_fail_panel_closed", {{"stash", Tr(DomainName(m_guild))}}));
+    // The items as they are with the panel open, not an older reading.
+    const bool ready = inv.valid && inv.stamp >= m_openMs && inv.itemsStamp >= m_openMs && inv.backpack.valid &&
+                       inv.backpack.cell > 1.f;
     if (!ready) {
         if (ctx.now - m_phaseMs > kGridWaitMs) return FailRun(ctx, Tr("stash_fail_grid_unreadable"));
         return TaskStatus::Running;
     }
-    if (PanelGone(w)) return FailRun(ctx, TrF("stash_fail_panel_closed", {{"stash", Tr(DomainName(m_guild))}}));
-    if (inv.cursorHasItem) return StopForCursor(ctx, Key("stash_when_before"));
+    switch (CheckCursor(ctx)) {
+        case CursorHold::Waiting: return TaskStatus::Running;
+        case CursorHold::Held:    return StopForCursor(ctx, Key("stash_when_before"));
+        case CursorHold::Unknown: return FailRun(ctx, Tr("stash_fail_cursor_unknown"));
+        case CursorHold::Empty:   break;
+    }
     m_planItems = inv.items;
+    m_rarity.clear();   // an item may have the address of an earlier one
     BuildPlan(ctx, m_planItems, m_plan);
+    // The plan holds everything in the backpack: what an earlier one left behind is decided anew.
+    m_skipped = 0;
+    m_runLeftItems = false;
     PublishPlan(m_plan, ctx.now);
     ctx.log.Add(LogCat::Stash, TrF("log_stash_plan", {{"items", Num("%d", PlanItemCount(m_plan))},
                                                       {"groups", Num("%d", static_cast<int>(m_plan.groups.size()))},
@@ -764,22 +803,35 @@ void StashTask::EndGroup(BotContext& ctx, bool tabFull) {
     SetPhase(ctx, m_group < m_plan.groups.size() ? Phase::SelectTab : Phase::Closing);
 }
 
+void StashTask::TakeListing(BotContext& ctx) {
+    const InventoryState& inv = ctx.w.inv;
+    if (!inv.valid || inv.itemsStamp == m_lastItemsStamp || inv.itemsStamp < m_openMs) return;
+    m_lastItemsStamp = inv.itemsStamp;
+    m_lastListingSeenMs = ctx.now;
+    m_present.clear();
+    for (const auto& it : inv.items) m_present.push_back(it.address);
+    m_queue.OnListing(m_present, inv.itemsStamp);
+}
+
+void StashTask::PlanAgain(BotContext& ctx) {
+    ReleaseCtrl(ctx);
+    if (m_groupActive) {
+        TakeListing(ctx);   // the last clicks may have landed during the hold
+        m_moved += m_queue.Moved();
+        m_groupActive = false;
+    }
+    m_openMs = ctx.now;     // only a reading from now on counts
+    SetPhase(ctx, Phase::Prepare);
+}
+
 TaskStatus StashTask::TickDeposit(BotContext& ctx) {
     const World& w = ctx.w;
     const InventoryState& inv = w.inv;
-    // Evidence from a new listing.
-    if (inv.valid && inv.stamp != m_lastListingStamp && inv.stamp > m_openMs) {
-        m_lastListingStamp = inv.stamp;
-        m_lastListingSeenMs = ctx.now;
-        if (PanelGone(w)) {
-            ReleaseCtrl(ctx);
-            return FailRun(ctx, TrF("stash_fail_panel_closed_deposit", {{"stash", Tr(DomainName(m_guild))}}));
-        }
-        if (inv.cursorKnown && inv.cursorHasItem) return StopForCursor(ctx, Key("stash_when_during"));
-        m_present.clear();
-        for (const auto& it : inv.items) m_present.push_back(it.address);
-        m_queue.OnListing(m_present, inv.stamp);
+    if (inv.stamp > m_openMs && PanelGone(w)) {
+        ReleaseCtrl(ctx);
+        return FailRun(ctx, TrF("stash_fail_panel_closed_deposit", {{"stash", Tr(DomainName(m_guild))}}));
     }
+    TakeListing(ctx);
     if (ctx.now - m_lastListingSeenMs > kListingStallMs) {
         ReleaseCtrl(ctx);
         return FailRun(ctx, Tr("stash_fail_listing_stalled"));
@@ -833,13 +885,13 @@ TaskStatus StashTask::TickClosing(BotContext& ctx) {
     const World& w = ctx.w;
     const InventoryState& inv = w.inv;
     ReleaseCtrl(ctx);
-    // After a deposit the cursor must be empty (judged on a listing scanned after the last click).
+    // After a deposit the cursor must be empty (judged on a scan begun after the last click).
     if (m_cursorCheckPending) {
-        if (!(inv.valid && inv.cursorKnown && inv.stamp > m_lastDepositClickMs)) {
-            if (ctx.now - m_phaseMs < kCloseVerifyMs) return TaskStatus::Running;
-            Warn(ctx, Tr("stash_warn_cursor_unchecked"));
-        } else if (inv.cursorHasItem) {
-            return StopForCursor(ctx, Key("stash_when_after"));
+        switch (CheckCursor(ctx)) {
+            case CursorHold::Waiting: return TaskStatus::Running;
+            case CursorHold::Held:    return StopForCursor(ctx, Key("stash_when_after"));
+            case CursorHold::Unknown: Warn(ctx, Tr("stash_warn_cursor_unchecked")); break;
+            case CursorHold::Empty:   break;
         }
         m_cursorCheckPending = false;
     }
@@ -852,7 +904,9 @@ TaskStatus StashTask::TickClosing(BotContext& ctx) {
         }
         // No listing after the Esc: judge by the latest one.
     }
-    if (!inv.anyPanelOpen) {
+    // Closed: no grid on screen, or at least neither the backpack nor a stash (another
+    // grid listed there is not this task's panel).
+    if (!inv.anyPanelOpen || PanelGone(w)) {
         ctx.log.Add(LogCat::Stash, Tr("log_stash_panel_closed"));
         return AfterPanelClosed(ctx);
     }
@@ -871,7 +925,7 @@ TaskStatus StashTask::TickClosing(BotContext& ctx) {
     if (ctx.sdk) {
         for (int waited = 0; waited < kEscMenuCheckMs; waited += 25) {
             if (!ctx.act.SleepCancellable(25)) break;
-            if (ctx.sdk->Game.GetState() == PluginSDK::GameState::Escape) {
+            if (GameMenuOpen(*ctx.sdk)) {
                 ctx.log.Add(LogCat::Stash, Tr("log_stash_esc_menu"));
                 ctx.act.TapKey(VK_ESCAPE, 30);
                 break;
@@ -881,11 +935,19 @@ TaskStatus StashTask::TickClosing(BotContext& ctx) {
     return TaskStatus::Running;
 }
 
+bool StashTask::LeaderEndsTrip(BotContext& ctx) {
+    if (!ctx.mem.trip.active || !ctx.w.leader.visible) return false;
+    ctx.log.Add(LogCat::Stash, Tr("log_stash_leader_here"));
+    ctx.mem.trip = BotMemory::StashTrip{};
+    return true;
+}
+
 TaskStatus StashTask::AfterPanelClosed(BotContext& ctx) {
     m_ownsPanel = false;
     ctx.act.SetUiTaskActive(false);
+    if (ctx.w.inv.valid) m_usedAfter = ctx.w.inv.usedCells;
     const bool town = ctx.w.gate.isTown || ctx.w.gate.isHideout;
-    if (m_tripRun && ctx.mem.trip.active && town) {
+    if (m_tripRun && ctx.mem.trip.active && town && !LeaderEndsTrip(ctx)) {
         m_trip.BeginReturn(ctx);
         SetPhase(ctx, Phase::TripReturn);
         return TaskStatus::Running;
@@ -894,6 +956,8 @@ TaskStatus StashTask::AfterPanelClosed(BotContext& ctx) {
 }
 
 TaskStatus StashTask::TickTripReturn(BotContext& ctx) {
+    if (m_trip.CanCallOff(ctx.w) && LeaderEndsTrip(ctx))
+        return Finish(ctx, m_pendingFail.empty() ? TaskStatus::Done : TaskStatus::Failed);
     const TripStatus ts = m_trip.TickReturn(ctx);
     if (ts == TripStatus::Running) return TaskStatus::Running;
     if (ts == TripStatus::Arrived) return Finish(ctx, m_pendingFail.empty() ? TaskStatus::Done : TaskStatus::Failed);
@@ -912,11 +976,7 @@ TaskStatus StashTask::TickStranded(BotContext& ctx) {
         ctx.mem.trip = BotMemory::StashTrip{};
         return Finish(ctx, m_pendingFail.empty() ? TaskStatus::Done : TaskStatus::Failed);
     }
-    if (w.leader.visible) {
-        ctx.log.Add(LogCat::Stash, Tr("log_stash_leader_here"));
-        ctx.mem.trip = BotMemory::StashTrip{};
-        return Finish(ctx, m_pendingFail.empty() ? TaskStatus::Done : TaskStatus::Failed);
-    }
+    if (LeaderEndsTrip(ctx)) return Finish(ctx, m_pendingFail.empty() ? TaskStatus::Done : TaskStatus::Failed);
     if (m_strandRetries < kStrandRetries && ctx.now - m_strandedMs >= kStrandRetryMs) {
         ++m_strandRetries;
         ctx.log.Add(LogCat::Stash, TrF("log_stash_strand_retry", {{"try", Num("%d", m_strandRetries)},
@@ -943,7 +1003,7 @@ TaskStatus StashTask::FailRun(BotContext& ctx, const LocText& why) {
     }
     const bool town = ctx.w.gate.isTown || ctx.w.gate.isHideout;
     if (m_tripRun && ctx.mem.trip.active && town && m_phase != Phase::TripReturn && m_phase != Phase::Stranded &&
-        m_phase != Phase::TripLeave) {
+        m_phase != Phase::TripLeave && !LeaderEndsTrip(ctx)) {
         m_trip.BeginReturn(ctx);
         SetPhase(ctx, Phase::TripReturn);
         return TaskStatus::Running;
@@ -973,31 +1033,29 @@ TaskStatus StashTask::Finish(BotContext& ctx, TaskStatus st, bool countAsRun) {
     if (!m_pendingFail.empty()) st = TaskStatus::Failed;
     m_fail = st == TaskStatus::Failed ? (m_pendingFail.empty() ? Tr("task_status_failed") : m_pendingFail) : LocText();
     if (countAsRun) {
+        const int used = m_usedAfter >= 0 ? m_usedAfter : w.inv.valid ? w.inv.usedCells : -1;
         if (st == TaskStatus::Done) {
             ctx.mem.inventoryFull = false;
-            m_failsInArea = 0;
+            m_failures.Clear();
             m_retryAfterMs = 0;
-            if (w.inv.valid) m_baselineUsed = w.inv.usedCells;
+            m_lastRun.Note(used, m_skipped > 0);
         } else {
             m_retryAfterMs = ctx.now + static_cast<uint64_t>(ctx.p.stash.failCooldownMs);
-            if (m_failArea == w.gate.areaCounter) ++m_failsInArea;
-            else {
-                m_failArea = w.gate.areaCounter;
-                m_failsInArea = 1;
-            }
+            m_failures.Note(w.gate.areaId);
         }
         // Items left behind pause the automatic runs; a manual run that moved
         // items and left nothing behind lifts the pause.
         if (m_runLeftItems) {
             if (!ctx.mem.stashBlocked) ctx.log.Add(LogCat::Stash, Tr("log_stash_paused"));
             ctx.mem.stashBlocked = true;
-            ctx.mem.stashBlockedUsedCells = w.inv.valid ? w.inv.usedCells : kBackpackCells;
+            ctx.mem.stashBlockedUsedCells = used >= 0 ? used : kBackpackCells;
         } else if (ctx.mem.stashBlocked && m_active == Trigger::Manual && st == TaskStatus::Done && m_moved > 0) {
             ctx.mem.stashBlocked = false;
             ctx.log.Add(LogCat::Stash, Tr("log_stash_resumed_runs"));
         }
     }
     m_trigStamp = 0;   // re-plan the trigger on the next listing
+    m_rarity.clear();
     if (m_stopAfter) ctx.mem.RequestStop(TrF("error_stash", {{"why", m_fail}}));
 
     const LocText trigger = Tr(TriggerName(m_active));
@@ -1035,6 +1093,7 @@ void StashTask::Abort(BotContext& ctx) {
     m_groupActive = false;
     m_active = Trigger::None;
     m_phase = Phase::Idle;
+    m_rarity.clear();
     m_detail.clear();
     GlobalStashDiag().Update([&](StashDiagData& d) {
         d.trigger = "";

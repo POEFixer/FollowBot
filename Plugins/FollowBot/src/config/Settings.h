@@ -102,7 +102,7 @@ struct FollowSettings {
     bool  leaderAuto = false;         // the only other player in the area, when exactly one is present
     bool  leaderCaseInsensitive = true;
     // Keys.
-    int   moveKey = 'T';              // bind "Move Only" to it in the game's options
+    int   moveKey = 'T';              // the key of the skill bar slot that holds "Move only"
     bool  clickToMove = false;        // hold the left mouse button instead of the move key
     int   sprintKey = 0;              // Dodge / Sprint (held = sprint)
     int   dodgeKey = 0;               // dodge-only key (stuck recovery); 0 = tap the sprint key

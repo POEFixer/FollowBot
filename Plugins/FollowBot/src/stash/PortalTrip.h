@@ -7,10 +7,10 @@
 //  - BeginLeave: remember the origin (area counter, id, position) in
 //    mem.trip; press portalKey.
 //  - TickLeave: wait <= portalWaitMs for a NEW Portal interactable within
-//    portalSearchCells (portalType 1 / 2 or unknown, not seen before the press)
+//    portalSearchCells (portalType 1 / 2 / 4 or unknown, not seen before the press)
 //    -> WorldClick -> our area changes -> Arrived (in town / hideout).
 //  - BeginReturn / TickReturn: the portal nearest to our arrival point
-//    (re-resolved; portalType 1 / 2 / 4 or unknown) -> WorldClick -> area
+//    (re-resolved; portalType 1 / 2 / 3 / 4 or unknown) -> WorldClick -> area
 //    change -> Arrived (back in the map; mem.trip cleared).
 //  - Any failure -> Failed with FailReason(); stranded in town / hideout ->
 //    Stranded ("take the portal back").
@@ -22,9 +22,10 @@
 // each), and the area must change within travel.areaChangeTimeoutMs of a
 // click. A portal that led somewhere other than a town / hideout fails the
 // trip (mem.trip cleared). The return portal ranks targetable before not,
-// a known type (1 / 2 / 4) before unknown, then the nearest to the arrival
+// a known type (1 / 2 / 3 / 4) before unknown, then the nearest to the arrival
 // point; a trip resumed without an arrival point (the task was interrupted)
-// measures from where we stand.
+// measures from where we stand. StashTask calls the way back off when the
+// leader is here (CanCallOff).
 #pragma once
 
 #include "../brain/Task.h"
@@ -52,14 +53,19 @@ public:
     // What the trip does right now: a key ("" when idle).
     const char* PhaseText() const;
     bool Returning() const { return m_returning; }
+    // On the way back with the portal not clicked yet. After the click a loading screen may
+    // already be coming, and only the trip knows what to do with the new area.
+    bool CanCallOff(const World& w) const {
+        return m_returning && (m_phase == Phase::FindReturn || m_phase == Phase::Click) && w.gate.areaCounter == m_startArea;
+    }
     uint32_t PortalId() const { return m_portalId; }
 
     // A portal that appeared after the key press: kind Portal, id not in
-    // `before`, within `radius` cells of `self`, portalType 1 / 2 or unknown.
+    // `before`, within `radius` cells of `self`, portalType 1 / 2 / 4 or unknown.
     // Nearest first; nullptr when none.
     static const Interactable* FindNewPortal(const std::vector<Interactable>& list, const std::vector<uint32_t>& before,
                                              const Vec2& self, float radius);
-    // The portal back: kind Portal with portalType 1 / 2 / 4 or unknown, within
+    // The portal back: kind Portal with portalType 1 / 2 / 3 / 4 or unknown, within
     // `radius` cells of `from`; targetable first, then a known type, then the
     // nearest. nullptr when none.
     static const Interactable* FindReturnPortal(const std::vector<Interactable>& list, const Vec2& from, float radius);

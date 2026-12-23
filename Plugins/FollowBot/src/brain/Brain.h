@@ -21,6 +21,7 @@
 #include "BotView.h"
 #include "FollowTask.h"
 #include "Gates.h"
+#include "PanelWatch.h"
 #include "Task.h"
 
 #include <string>
@@ -70,10 +71,14 @@ public:
 
 private:
     void Hold(BotContext& ctx, GateReason why, bool closePanel);
+    // What the hold is for; for a panel the grids that cause it, by name and id.
+    LocText HoldReason(GateReason why) const;
     void StartExclusive(BotContext& ctx, Task* t);
     void EndExclusive(BotContext& ctx, TaskStatus st);
     void AbortExclusive(BotContext& ctx);
     void TrackArea(BotContext& ctx);
+    // Low life in a map: true when it handled the tick (sent, or waiting to send, /exit).
+    bool EmergencyExit(BotContext& ctx, const BrainInputs& in, BrainOutput& out);
 
     DeathTask   m_death;
     TravelTask  m_travel;
@@ -88,8 +93,9 @@ private:
     bool        m_pendingWalkClick = true;
     GateReason  m_gate = GateReason::Stopped;
     bool        m_deadHold = false;
-    uint64_t    m_foreignPanelSinceMs = 0;
-    uint64_t    m_lastEscMs = 0;
+    bool        m_wasDead = false;         // a confirmed death was pending at the last look
+    PanelWatch  m_panels;                  // grids on screen the bot did not open
+    LocText     m_holdText;                // the last hold reason logged
     int         m_exitTries = 0;           // emergency exit: /exit attempts the action gate deferred
     std::string m_lastMapId;               // the map instance the per-map death count belongs to
     std::string m_lastMapHash;

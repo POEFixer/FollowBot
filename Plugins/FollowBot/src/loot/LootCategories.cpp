@@ -12,7 +12,7 @@ using C = ItemCategory;
 
 // Ordered: the first matching row wins, so the specific rows (quest, gold,
 // splinters, omens / essences / catalysts / emotions) come before the broad
-// folder rows. Sources: data/balance/baseitemtypes Id column (2026-10-20).
+// folder rows. Sources: data/balance/baseitemtypes Id column (2026-12-17).
 constexpr ItemPathRule kRules[] = {
     // Quest items: picked even with loot off (alwaysQuestItems).
     {"Metadata/Items/QuestItems/", nullptr, C::Quest},
@@ -31,10 +31,12 @@ constexpr ItemPathRule kRules[] = {
     {"Metadata/Items/Currency/CurrencyLegion", "Shard", C::Fragments},            // Timeless splinters
     {"Metadata/Items/Currency/ExpeditionPinnacleKeyShard", nullptr, C::Fragments},
     // League pinnacle keys live in Currency subfolders (Kulemak's Invitation, Breachlord Sac,
-    // Raven's Reflection, The Triskelion Reforged, Head of the King, Idol of Estazunti).
+    // Raven's Reflection, The Triskelion Reforged, Head of the King, Idol of Estazunti,
+    // Sevira's Signets; the ConquerorsReforge* crafting materials have no subfolder).
     {"Metadata/Items/Currency/Abyss/", nullptr, C::Fragments},
     {"Metadata/Items/Currency/Atlas/", nullptr, C::Fragments},
     {"Metadata/Items/Currency/Breach/", nullptr, C::Fragments},
+    {"Metadata/Items/Currency/Conquerors/", nullptr, C::Fragments},
     {"Metadata/Items/Currency/Delirium/", nullptr, C::Fragments},
     {"Metadata/Items/Currency/Expedition/", nullptr, C::Fragments},
     {"Metadata/Items/Currency/Ritual/", nullptr, C::Fragments},

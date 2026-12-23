@@ -95,6 +95,7 @@ private:
 
     void TrackArea(BotContext& ctx);
     void UpdateFullFlag(BotContext& ctx);
+    void NoteNoRoom(BotContext& ctx);   // a wanted item found no room: the inventory-full flag
     const char* BlockReason(const BotContext& ctx) const;
     const char* PreemptReason(const BotContext& ctx) const;
     const LootCandidate* ChooseTarget(const BotContext& ctx, bool* anyNoRoom) const;

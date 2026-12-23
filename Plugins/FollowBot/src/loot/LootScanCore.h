@@ -180,6 +180,7 @@ inline void LootScanner::Clear() {
     m_settingsHash = 0;
     m_unresolved = 0;
     m_freeCells = kBackpackCells;
+    m_freeCellsKnown = false;
     m_priceLookups = 0;
     m_resolves = 0;
 }
@@ -237,7 +238,7 @@ inline void LootScanner::UpdateWith(BotContext& ctx, ILootHost& host) {
     if (inv.valid) occ = inv.occupied;
     m_pending.erase(std::remove_if(m_pending.begin(), m_pending.end(),
                                    [&](const PendingPickup& p) {
-                                       return (inv.readMs != 0 && inv.readMs >= p.atMs + kPendingReadMarginMs) ||
+                                       return (inv.valid && inv.itemsStamp >= p.atMs + kPendingReadMarginMs) ||
                                               now - p.atMs > kPendingMaxMs;
                                    }),
                     m_pending.end());
@@ -251,6 +252,7 @@ inline void LootScanner::UpdateWith(BotContext& ctx, ILootHost& host) {
     int used = 0;
     for (uint8_t c : occ) used += c;
     m_freeCells = kBackpackCells - used;
+    m_freeCellsKnown = inv.valid;
 
     int resolveBudget = kResolveBudget;
     int priceBudget = s.priceLookupBudget;

@@ -1,6 +1,6 @@
 # Follow Bot
 
-Current version: 1.0.6
+Current version: 1.0.7
 
 Requires POE2Fixer 365 or newer.
 
@@ -15,16 +15,24 @@ pauses it for a moment. Use it within the game's rules.
 
 ## Setting it up
 
-1. In the game, open **Options -> Input** and bind **Move Only** to a key you do not otherwise use (the bot's
-   default is **T**). The bot holds that key while the cursor points where to go; it never clicks to walk.
-2. Optional: note your **Dodge Roll** key (for sprinting and stuck recovery) and a key that opens a portal.
-3. Enable the plugin in POEFixer -> Plugins, open its tab and, on **General**:
+1. The bot needs the game's mouse and keyboard interface. In the game, choose the input method **Click to Move**
+   (Options -> Input): that is the one the bot is tested with. WASD and a controller are not tested.
+2. Click a slot you do not need on the skill bar and choose **Move only**. The bot walks with that slot's key: look
+   it up, or set one you do not otherwise use, in Options -> Input (**Use bound skill N**, the bot's default is
+   **T**). The bot holds the key while the cursor points where to go; it never clicks to walk. The other way is
+   *Move with the left mouse button instead* on the General tab, which needs no slot but also attacks or picks up
+   whatever is under the cursor.
+3. Optional: note your **Dodge/Sprint** key (for sprinting and stuck recovery) and a key that opens a portal.
+4. Enable the plugin in POEFixer -> Plugins, open its tab and, on **General**:
    - type the leader's **character name** (or pick him from *Pick a nearby player* while he stands next to you,
      or tick *Auto* to follow the only other player in the area);
-   - set the **Move** key to the key you bound to Move Only, plus the Dodge / Sprint and Portal keys if you have
+   - set the **Move** key to the key of the slot with Move only, plus the Dodge / Sprint and Portal keys if you have
      them;
    - check the **hotkeys** (Start / stop: F8, Pause: Pause by default).
-4. Stand near the leader with the game in front and press **F8** (or the Start button).
+5. Stand near the leader with the game in front and press **F8** (or the Start button).
+
+If the bot holds its key and the character does not take a step, that key is not the one of the Move only slot: the
+decision log (Debug tab) says "The Move key does not move the character" when stuck recovery gives up.
 
 ## Starting, stopping, taking over
 
@@ -36,8 +44,13 @@ pauses it for a moment. Use it within the game's rules.
 - Just playing works too: your own mouse or keyboard input in the game pauses the bot for 1.5 s (Death & Safety
   tab).
 - The bot holds (and says why in the status window) whenever the game is loading, its menu is open, another
-  window or the POEFixer menu is in front, POEFixer's own automation runs, or an inventory or stash panel it did
-  not open is visible.
+  window or the POEFixer menu is in front, POEFixer's own automation runs, or a panel it did not open is visible:
+  the inventory, a stash or shop, the Atlas or world map, the passive tree, an exchange or crafting window, a chest
+  that shows its items. The skills window and talks with NPCs are not recognised: close them yourself. While you are
+  dead, a panel does not hold it.
+- **Close panels the bot did not open** (Death & Safety tab, off by default) closes such a panel with Esc. If that
+  Esc opens the game menu instead, there was no panel: the bot closes the menu again, ignores the false report and
+  goes on. The decision log names the grid.
 
 ## The tabs
 
@@ -47,11 +60,13 @@ with *Auto-select by character* the profile bound to the character you play is u
 
 **Follow & Movement** - follow and stop distances (the bot starts walking above the first and stops below the
 second, so small moves do not cause jitter), aiming ahead of a moving leader, following his route, formation
-slots for several followers, following in town and hideout, how long to wait for the leader after a zone change;
+slots for several followers, following in town and hideout (off: the bot does not walk after him there, but still
+leaves with him through portals and exits), how long to wait for the leader after a zone change;
 steering (look-ahead, cursor distance, re-aim rate, the activation click after focus or zoning); sprint
 (distance, no-enemy radius, longest hold, rest); path finding (re-plan rate, how much to keep off walls, search
-limit, snap radius); getting unstuck (thresholds and each recovery step). Diagnostics show the current mode,
-plan and stuck state.
+limit, snap radius); getting unstuck (thresholds and each recovery step; the spot it snagged on is planned around
+only where there is another way, in a narrow passage it goes on to the next step, such as opening a door).
+Diagnostics show the current mode, plan and stuck state.
 
 **Travel** - following the leader through area transitions, portals and boss arenas, and the click timing used
 for objects.
@@ -85,11 +100,17 @@ nearby (for example another map device portal). After a click it waits for its o
 nothing happens it walks up again and retries with a slightly different aim. Waypoint and checkpoint warps
 cannot be followed: the bot walks to where he vanished and says so.
 
+Stairs, lifts and many arena entrances lead to another part of the same area. The bot takes them after him too.
+If he is still in sight on the other side, it does so only when his position jumped there from right next to
+that object and no way on foot leads to him; otherwise it walks. If he has run on out of sight, it waits where
+it arrived. If the bot dies there and comes back to life before them, it takes them once more.
+
 **Settings (Travel tab)**
-- **Area transitions / Portals / Boss arenas** - what to follow. Portals means player and town portals,
-  map device portals in the hideout and the map's return portal.
-- **Also camp, parent and sub-area portals** - also follow camp teleports and portals back to a parent area
-  or into a sub-area (off by default).
+- **Area transitions and boss arenas / Portals** - what to follow. The game marks most boss arena entrances as
+  ordinary transitions, so they share one switch. Portals means player, town and camp portals, map device
+  portals in the hideout and the map's return portal, with or without a portal skin.
+- **Also parent and sub-area portals** - also follow portals back to a parent area or into a sub-area (off by
+  default). With it off, the bot takes such a portal's neighbour only when the leader stood next to that one too.
 - **Object near his last position** (10 cells) - an object this close to where he vanished explains it.
 - **Out of range beyond** (125 cells) - he was this far away with no object near him: he only walked out of
   sight, and the bot walks after him.
@@ -104,20 +125,23 @@ The tab's Diagnostics show the last vanish, the object chosen, the attempts and 
 
 ## Death and respawn (Death & Safety tab)
 
-When your character dies, the bot lets go of every key, waits a moment and presses a respawn button on the
-death screen. It finds the button by its game-internal name, so it works in every client language. Checkpoint
-buttons come first. Deaths are counted (in this map and since Start), and the bot stops when a limit is
-reached. Automatic respawn needs POEFixer 365 or newer; on older versions, or when no button is found, the
-bot holds still with "Dead - respawn manually".
+When your character dies, the bot lets go of every key, waits a moment and presses the respawn button on the
+death screen. It finds the button by its game-internal name, so it works in every client language. An open or
+falsely reported panel never holds the respawn, and the bot sends no Esc while you are dead. Deaths are counted
+(in this map and since Start), and the bot stops when a limit is reached. Automatic respawn needs POEFixer 365 or
+newer; on older versions the bot holds still with "Dead - respawn manually".
 
 - **Respawn automatically** - off: the bot waits for you.
-- **Prefer "Respawn at checkpoint"** - the checkpoint buttons before the generic respawn button.
-- **Allow the generic respawn button** - may also press the death screen's other respawn button. Warning:
-  what it does depends on the situation; it can send you to town or the hideout (leaving the map), or log
-  you out where respawning is not possible.
-- **Wait before clicking** (2.5 s) + **Random extra** (0.8 s), **Retry every** (2 s), **Tries** (5).
+- **Also respawn in town or the hideout** - the death screen has one respawn button, and its text says where it
+  leads: usually to the checkpoint, sometimes only to town or the hideout. On: the bot presses it either way and
+  confirms leaving the area when the game asks. Off: it presses only when you stay in the area.
+- **Wait before clicking** (2.5 s) + **Random extra** (0.8 s), **Retry every** (2 s), **Tries** (5): that many
+  clicks in a row, then one every 15 seconds.
 - **Stop after deaths in a map** (3; 0 = never; deaths outside maps do not count here), **Stop after deaths
   in total** (0 = never), **Dead after** (300 ms of zero life).
+
+In a party the game may not let you respawn while others can still revive you: the button is greyed, and the bot
+waits (a button that offers a respawn but stays greyed is tried every 15 seconds). A question of the game that would affect the whole party is left for you to answer.
 
 ## Debug tools for game patches
 
@@ -126,8 +150,8 @@ bot holds still with "Dead - respawn manually".
 - **Find UI by control name** - search the game UI by exact name, name prefix or the text shown in your
   language, visible elements only or all; lists up to 12 matches with their name path, visibility and
   position.
-- **Test death screen lookup** - while dead, shows whether the death screen and each respawn button are
-  found and visible, and which one the bot would press.
+- **Test death screen lookup** - while dead, shows whether the death screen and its respawn button are found, what
+  the button says, whether it can be clicked, and what the bot would do.
 
 **Tips:** leaders, wait a second next to the portal you took so the follower can see which one it was.
 Avoid waypoint and checkpoint warps when you want the follower along. If a respawn never happens after a
@@ -170,9 +194,9 @@ quivers), Accessories (rings, amulets, belts), Other.
 ### Name lists
 One entry per line, any letter case. An entry matches when it appears in the base name, the unique name or the
 game path (e.g. `CurrencyRerollRare`). Put it in double quotes (`"Chaos Orb"`) to require the whole name, so
-`Greater Chaos Orb` is not matched. Names are the game's own item names in your client's language, as the
-label on the ground shows them (a Russian client: `"Сфера хаоса"`); the game path is the same in every
-language.
+`Greater Chaos Orb` is not matched. Write base names in your client's language, as the label on the ground
+shows them (a Russian client: `"Сфера хаоса"`), and the names of unique items in English (`Mageblood`)
+whatever the client's language; the game path is the same in every language.
 
 ### Where and when
 - **Scan radius** (40 cells) - items farther from you are ignored.
@@ -215,11 +239,14 @@ second; the first rule whose conditions all hold presses its key (list order = p
 - **Combat mode** - *Passive*: attack rules never fire (buffs, movement, flasks still do).
   *Assist*: attack rules only target hostiles inside the leash around the leader (without a
   visible leader the bot defends itself within the combat radius). *Aggressive*: any hostile
-  within the combat radius.
+  within the combat radius, however far it is from the leader (attack rules still pause while the leader himself is
+  farther than *Attack while leader within*).
 - **Combat radius** (default 50 cells) - a hostile this close puts the bot "in combat"; attack
   rules never target farther than this.
 - **Leash around the leader** (default 60) - only hostiles this close to the leader count for
-  combat (and as Assist targets). Ignored while the leader is not visible.
+  combat (and as Assist targets). Ignored while the leader is not visible, and in Aggressive mode:
+  there every hostile within the combat radius counts, for "In combat" and "Out of combat" rules of
+  every kind.
 - **Attack while leader within** (default 60) - attack rules pause while the leader is farther:
   following comes first.
 - **Min time between casts** (default 150 ms) - shortest gap between any two rule presses, on top
@@ -228,6 +255,8 @@ second; the first rule whose conditions all hold presses its key (list order = p
   neither aimed at nor counted. Turn off if the bot ignores monsters it should attack.
 - **Never target monsters whose path contains** - one entry per line, matched without case
   against the monster's metadata path (e.g. `Totem`). Not targeted, not counted.
+- Monsters that still lie in wait (underground, or placed for a wave that has not begun) cannot be
+  damaged yet: they never count as enemies, for skills, looting, sprinting and the stash trip.
 
 ### Rules
 The table shows each rule's key, kind and **Status** (why it does not fire right now). Buttons:
@@ -258,8 +287,9 @@ then enable it. Select a rule to edit it:
   **Life, energy shield and mana**: own life below, ES below, mana above, mana below, leader's life
   below; **Buffs**: only while you lack a buff, only while you have a buff (with at least N
   stacks), only while the leader lacks a buff; **Distance to the leader**: at least / at most.
-- **Flask** (Flask kind) - belt slot (Flask 1-2, Charm 1-3, or not checked): the slot must hold
-  enough charges for one use; *Skip while its effect is running*.
+- **Flask** (Flask kind) - belt slot (Flask 1-2, or not checked): the slot must hold
+  enough charges for one use; *Skip while its effect is running*. Charms have no key, the game
+  uses them by itself: a rule saved for a charm slot never fires.
 
 ### Diagnostics
 Each rule's "why not firing" line, the last fired rule, your skills (bar slot, ready, cooldown,
@@ -281,22 +311,23 @@ Empties the backpack into your **own stash** or the **guild stash**: the bot wal
 **When it stashes**
 - **Stash now** (button on the Stash tab, or the "Stash now" hotkey on the General tab): in a town or hideout at once; in a map through a portal (needs the portal key).
 - **In town and hideout** (on by default): when the backpack uses at least *Stash at* cells (or a loot item found no room), a stash of the chosen kind is in the area, and the leader has stood still for *Leader stands still* (or is not around). It only runs when there is something to stash and the backpack has more items than right after the last run, so leftovers never cause a loop.
-- **Leave the map through a portal** (off by default): in a map with at least *Trip at* cells used and no enemy within *No enemy within*, the bot presses the portal key, takes its new portal, stashes in the hideout / town and returns through the portal nearest to where it arrived. If the way back fails it waits ("Stranded: take the portal back"), retrying a few times, until you take the portal or the leader comes.
-- After a failed automatic run the bot waits *After a failure wait*; after three failures in one area it stops trying there until the area changes. "Stash now" always works.
+- **Leave the map through a portal** (off by default): in a map with at least *Trip at* cells used and no enemy within *No enemy within*, the bot presses the portal key, takes its new portal, stashes in the hideout / town and returns through the portal nearest to where it arrived. If the leader is in the hideout / town himself by then, it stays with him instead of going back. If the way back fails it waits ("Stranded: take the portal back"), retrying a few times, until you take the portal or the leader comes.
+- After a failed automatic run the bot waits *After a failure wait*; after three failures in one area it stops trying there until the area changes (coming back from a portal trip to the same map is no change) or you press Stop and Start. "Stash now" always works.
 
 **Settings**
 - *Stash items*: master switch. *Stash*: own or guild stash.
 - *Stash at*, *Leader stands still*, *Trip at*, *No enemy within*, *Portal key* (bind the game's portal skill to it; same key as on the General tab), *Wait for the portal*, *Look for it within*, *After a failure wait*.
 - **Tabs**: routes "category -> tab name" (your own tab names, any case), a *Default tab* for everything else (empty = whatever tab is open), and *Use the open tab when a tab cannot be used* (off: items for a missing tab stay in the backpack).
-- **What stays in the backpack**: a 12x5 grid of protected cells (click or drag; a dot shows where items are now; *Protect what is there now* marks every occupied cell), kept categories, and kept names (one per line; an item stays when its base name, unique name or metadata path contains one). Quest items always stay.
+- **What stays in the backpack**: a 12x5 grid of protected cells (click or drag; a dot shows where items are now; *Protect what is there now* marks every occupied cell), kept categories, and kept names (one per line; an item stays when its base name, unique name or metadata path contains one; base names in your client's language, names of unique items in English; the random name of a magic or rare item does not count). Quest items always stay.
 - **Timing**: click gaps for the own and guild stash (the guild stash is slower: each deposit waits for the server), wait for an item to move, waits per item, skips in a row = full, wait for the panel, clicks on the stash, stand this far away, wait after a tab click, hover on the stash before clicking.
 
 **Tips**
 - Protect the cells of anything you always carry before the first run.
 - Use a slower click gap for the guild stash if items are skipped there.
 - Tab switching and finding stashes the game hides from the entity list need POEFixer 365 or newer; on older versions everything goes into the open tab and only visible stashes are used.
-- If an item is ever on the cursor, the bot stops (a click could drop it): put the item down, close the panel and start again.
-- When a tab is full (or a tab of your routes cannot be used and *Use the open tab* is off), automatic stashing pauses: make room in the stash, then press Stash now (or empty the backpack yourself, or Start again).
+- Before the first and after the last item of a run the bot looks at the cursor. If an item is on it, the bot stops (a click could drop it): put the item down, close the panel and start again. If the cursor cannot be read before the first item, nothing is stashed.
+- You can step in while it stashes. When it goes on, it looks at the cursor again and reads the backpack anew: an item you hold stops it, and an item you moved to a protected cell stays.
+- When a tab is full (or a tab of your routes cannot be used and *Use the open tab* is off), automatic stashing pauses: make room in the stash, then press Stash now (or empty the backpack yourself, or press Stop and Start).
 - The Diagnostics card shows what the bot sees: host support, known stash objects, the last tab list (name, selected, on screen), the current plan, the run's state, the last failure and warnings.
 
 ## Files
@@ -314,6 +345,7 @@ overwritten - an unreadable one is kept as `settings.json.corrupt`), `logs/` (de
   the same game client while the bot runs.
 - Do not run Pick My Loot's or Auto My Aim's cursor actions at the same time as the bot's own loot pickup: the bot
   honours their busy signal, but two pickers fight over the cursor.
+- A Titan's extra backpack slots (Colossal Capacity) are not used: the bot counts and stashes only the 12x5 grid.
 - Distances are in grid cells: one cell is about 11 world units.
 
 ## Install

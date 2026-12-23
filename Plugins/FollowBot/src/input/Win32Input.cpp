@@ -140,6 +140,15 @@ bool IsKeyDown(int vk) {
     return (::GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+KeyPoll PollKey(int vk) {
+    KeyPoll p;
+    if (vk <= 0 || vk > 0xFE) return p;
+    const SHORT s = ::GetAsyncKeyState(vk);
+    p.down = (s & 0x8000) != 0;
+    p.pressed = (s & 0x0001) != 0;
+    return p;
+}
+
 void ReleaseHeldModifiers() {
     static const int kMods[] = {VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU};
     for (int vk : kMods)

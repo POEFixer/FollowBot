@@ -5,9 +5,10 @@
 // `skillName` optionally gates it on the skill being ready (CanBeUsed). Rules
 // are evaluated top-down: list order is the priority.
 //
-// Flask rules name a belt slot: 0..1 = flask slots 1..2, 2..4 = charm slots
-// 1..3, -1 = the belt is not checked (the key is pressed whenever the other
-// conditions hold).
+// Flask rules name a belt slot: 0..1 = flask slots 1..2, -1 = the belt is not
+// checked (the key is pressed whenever the other conditions hold). Older settings
+// may hold 2..4 = charm slots 1..3: such a rule never fires (the game uses charms
+// by itself).
 #pragma once
 
 #include "../common/JsonUtil.h"
@@ -133,7 +134,7 @@ struct SkillSettings {
     bool       enabled = true;
     CombatMode mode = CombatMode::Assist;
     float      combatRadius = 50.f;          // a hostile this close (cells) = in combat
-    float      leashRadius = 60.f;           // ... and this close to the leader
+    float      leashRadius = 60.f;           // ... and this close to the leader (Aggressive: no leash)
     float      maxCombatLeaderDistance = 60.f;  // Attack rules pause while the leader is farther
     int        globalCastGateMs = 150;       // min gap between any two casts (+ action gate jitter)
     bool       skipUntargetable = true;      // never aim at a monster the game marks untargetable / hidden

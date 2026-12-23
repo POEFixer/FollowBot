@@ -90,11 +90,20 @@ void PickupTask::UpdateFullFlag(BotContext& ctx) {
         return;
     }
     // Set by us: cleared once the backpack has more room than when it was set.
-    if (m_fullAtFreeCells >= 0 && ctx.w.inv.valid && m_scanner.FreeCells() > m_fullAtFreeCells) {
+    if (m_fullAtFreeCells >= 0 && m_scanner.FreeCellsKnown() && m_scanner.FreeCells() > m_fullAtFreeCells) {
         ctx.mem.inventoryFull = false;
         ctx.log.Add(LogCat::Loot, TrF("log_loot_room_again", {{"cells", Num("%d", m_scanner.FreeCells())}}));
         m_fullAtFreeCells = -1;
     }
+}
+
+void PickupTask::NoteNoRoom(BotContext& ctx) {
+    // The last pickup may be counted twice until a newer read: no room by that alone is not
+    // a full backpack, and the flag starts a stash run.
+    if (ctx.mem.inventoryFull || m_scanner.PickupsPending()) return;
+    ctx.mem.inventoryFull = true;
+    m_fullAtFreeCells = m_scanner.FreeCells();
+    ctx.log.Add(LogCat::Loot, TrF("log_loot_full", {{"cells", Num("%d", m_fullAtFreeCells)}}));
 }
 
 const char* PickupTask::BlockReason(const BotContext& ctx) const {
@@ -184,11 +193,7 @@ bool PickupTask::WantsToStart(BotContext& ctx) {
     }
     bool noRoom = false;
     const LootCandidate* c = ChooseTarget(ctx, &noRoom);
-    if (noRoom && !ctx.mem.inventoryFull) {
-        ctx.mem.inventoryFull = true;
-        m_fullAtFreeCells = m_scanner.FreeCells();
-        ctx.log.Add(LogCat::Loot, TrF("log_loot_full", {{"cells", Num("%d", m_fullAtFreeCells)}}));
-    }
+    if (noRoom) NoteNoRoom(ctx);
     AddMarkers(ctx, c ? c->item.id : 0);
     if (!c) {
         SetStatus(noRoom ? Key("loot_status_no_room") : Key("loot_status_nothing_in_range"));
@@ -293,11 +298,7 @@ TaskStatus PickupTask::Tick(BotContext& ctx) {
             case Phase::Choose: {
                 bool noRoom = false;
                 const LootCandidate* c = ChooseTarget(ctx, &noRoom);
-                if (noRoom && !ctx.mem.inventoryFull) {
-                    ctx.mem.inventoryFull = true;
-                    m_fullAtFreeCells = m_scanner.FreeCells();
-                    ctx.log.Add(LogCat::Loot, TrF("log_loot_full", {{"cells", Num("%d", m_fullAtFreeCells)}}));
-                }
+                if (noRoom) NoteNoRoom(ctx);
                 if (!c) {
                     const char* why = m_pickedRun > 0 ? Key("loot_status_nothing_left")
                                       : noRoom        ? Key("loot_status_no_room")

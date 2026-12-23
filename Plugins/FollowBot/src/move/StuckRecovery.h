@@ -9,6 +9,7 @@
 // still counts; without a path, along the direction to the goal). The ladder
 // (each step logged; reset after ladderResetMs of good progress):
 //   1 RepathBlock  temporary block (blockRadius, blockMs) on the cell ahead + repath
+//                  (the planner drops a block that leaves no way at all)
 //   2 SideStep     sideStepMs perpendicular to the path (alternating sides)
 //   3 Door         click a closed door / blockage within doorSearchCells near the path
 //   4 Backtrack    walk to a position of the last 10 s >= backtrackMinCells away with LOS

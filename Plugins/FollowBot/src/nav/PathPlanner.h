@@ -4,7 +4,8 @@
 // Replans when the goal moved more than max(3, 10 % of the remaining length)
 // cells, the player left the path corridor (> 6 cells from the polyline), the
 // grid or the overlay (temporary blocks, doors) changed, every replanMs, or on
-// request (stuck recovery). A failed plan keeps the previous path for 500 ms,
+// request (stuck recovery). A plan that fails with temporary blocks in the way
+// drops them and searches once more. A failed plan keeps the previous path for 500 ms,
 // then falls back to a direct move when the line of sight is clear. Short
 // line-of-sight-clear moves skip A*. An unreachable result is reported and
 // holds every further search off for unreachableBackoffMs, doubling on each

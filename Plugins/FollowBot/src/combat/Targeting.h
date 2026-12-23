@@ -39,8 +39,11 @@ struct TargetQuery {
     bool  restrictToLeash = false;
     float leashRadius = 60.f;
     const std::vector<std::string>* blacklist = nullptr;
-    // Optional per-monster mask (same size as the monster list): 0 = skip.
+    // Optional per-monster masks (same size as the monster list), 0 = skip:
+    // `eligible` = may be picked, `counted` = belongs to a cluster (it may stand
+    // off screen, where it cannot be aimed at).
     const std::vector<uint8_t>* eligible = nullptr;
+    const std::vector<uint8_t>* counted = nullptr;
 };
 
 // Why candidates were dropped (each monster counted once, first reason wins).

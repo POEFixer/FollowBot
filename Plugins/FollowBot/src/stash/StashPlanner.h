@@ -44,7 +44,8 @@ DepositPlan PlanDeposit(const std::vector<BagItem>& items, const std::vector<Ite
 // --- helpers (also used by the trigger) -----------------------------------
 // Keep names trimmed and case-folded once (empty entries dropped).
 std::vector<std::string> FoldKeepNames(const std::vector<std::string>& names);
-// The item's base name, unique name or path contains one of the folded names.
+// The item's base name, unique name (not the random name of a magic or rare item) or path
+// contains one of the folded names.
 bool MatchesKeepName(const BagItem& item, const std::vector<std::string>& foldedNames);
 // The tab items of `c` go to: the first route of that category with a tab
 // name, else defaultTab ("" = the open tab).

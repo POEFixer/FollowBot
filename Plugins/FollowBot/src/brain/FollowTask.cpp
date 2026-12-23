@@ -22,6 +22,7 @@ const char* FollowTask::ModeName(Mode m) {
         case Mode::LostHold:      return Key("mode_lost_hold");
         case Mode::Seeking:       return Key("mode_seeking");
         case Mode::WaitingAtLast: return Key("mode_waiting_at_last");
+        case Mode::WaitingBeyond: return Key("mode_waiting_beyond");
         case Mode::GaveUp:        return Key("mode_gave_up");
     }
     return Key("common_unknown");
@@ -76,6 +77,7 @@ void FollowTask::MoveToward(BotContext& ctx, const Vec2& goal, float arrival) {
     if (m_giveUpUntilMs != 0 && ctx.now < m_giveUpUntilMs) {
         StopMoving(ctx);
         m_mode = Mode::GaveUp;
+        if (ctx.mover.MoveKeyNeverWalked()) ctx.report.detail = Tr("log_stuck_move_key");
         return;
     }
     if (m_giveUpUntilMs != 0) {
@@ -102,6 +104,7 @@ void FollowTask::MoveToward(BotContext& ctx, const Vec2& goal, float arrival) {
         m_giveUpUntilMs = ctx.now + static_cast<uint64_t>(ctx.p.follow.stuck.followRetryMs);
         StopMoving(ctx);
         m_mode = Mode::GaveUp;
+        if (ctx.mover.MoveKeyNeverWalked()) ctx.report.detail = Tr("log_stuck_move_key");
         ctx.log.Add(LogCat::Move, TrF("log_follow_gave_up", {{"ms", Num("%d", ctx.p.follow.stuck.followRetryMs)}}));
         return;
     }
@@ -180,6 +183,15 @@ TaskStatus FollowTask::TickInner(BotContext& ctx) {
             }
             return TaskStatus::Running;
         }
+        if (L.vanish.active && L.vanish.atMs == ctx.mem.crossedVanishMs) {
+            // We took the same stairs or lift and he ran on: his last position is on the side we left.
+            StopMoving(ctx);
+            m_haveGoal = false;
+            m_wantMove = false;
+            m_mode = Mode::WaitingBeyond;
+            ctx.report.detail = Tr("mode_waiting_beyond");
+            return TaskStatus::Running;
+        }
         if (!L.vanish.active && ctx.now - L.lastSeenMs < static_cast<uint64_t>(f.lostHoldMs) && m_haveGoal) {
             m_mode = Mode::LostHold;
             ctx.report.detail = Tr("mode_lost_hold");
@@ -236,6 +248,7 @@ void WalkToTask::Start(BotContext& ctx) {
     p.reHovers = ctx.p.travel.reHovers;
     p.heightFactor = ctx.p.travel.tallObjectHeightFactor;
     if (m_kind == InteractKind::Stash || m_kind == InteractKind::GuildStash) p.interactRange = ctx.p.stash.approachRingCells;
+    m_range = p.interactRange;
     m_wc.Start(t, p, ctx.now);
     ctx.log.Add(LogCat::Task, TrF("log_walk_to", {{"kind", Tr(InteractKindName(m_kind))},
                                                   {"id", Num("%u", it->id)},
@@ -258,7 +271,7 @@ TaskStatus WalkToTask::Tick(BotContext& ctx) {
         t.targetableAddr = it->targetableAddr;
         m_wc.UpdateTarget(t);
     }
-    if (!m_click && Dist(ctx.w.self.grid, m_wc.Target().grid) <= ctx.p.travel.interactRange) {
+    if (!m_click && Dist(ctx.w.self.grid, m_wc.Target().grid) <= m_range) {
         ctx.mover.Stop(ctx.act);
         m_result = Tr("walk_arrived");
         return TaskStatus::Done;

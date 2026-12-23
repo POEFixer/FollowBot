@@ -6,6 +6,7 @@
 
 #include "../common/Geometry.h"
 #include "../common/Strings.h"
+#include "../world/InventoryScan.h"
 #include "../world/Interactables.h"
 #include "../world/World.h"
 
@@ -40,7 +41,7 @@ struct TriggerInputs {
     bool portalKeyBound = false;
     bool coolingDown = false;         // an automatic run failed a moment ago
     bool somethingToStash = true;     // the plan has at least one item to deposit
-    bool grewSinceLastRun = true;     // more items than after the last run (or the full flag is new)
+    bool grewSinceLastRun = true;     // something new since the last run (LastRun::Grew)
     bool tripPending = false;         // a leave-map trip is unfinished: we are in town / hideout away from its map
     bool stashBlocked = false;        // a run left items behind (tab full / missing): automatic runs wait
 };
@@ -109,6 +110,64 @@ inline TriggerDecision DecideStashTrigger(const TriggerInputs& in) {
     }
     return none(Key("stash_why_wrong_area"));
 }
+
+// An unfinished leave-map trip while no run is on. The bot may have been paused or
+// interrupted in the town / hideout and played on since.
+enum class TripState : uint8_t { Unfinished = 0, BackInMap, LeaderHere, Elsewhere };
+
+inline TripState JudgeTrip(const World& w, uint32_t originArea, const std::string& originAreaId) {
+    const GameGate& g = w.gate;
+    const bool away = g.areaCounter != originArea;
+    // Over for good, not only while he is in sight: the way back would leave him.
+    if (g.isTown || g.isHideout) return away && w.leader.visible ? TripState::LeaderHere : TripState::Unfinished;
+    if (g.areaId.empty()) return TripState::Unfinished;
+    if (g.areaId == originAreaId) return TripState::BackInMap;
+    return away ? TripState::Elsewhere : TripState::Unfinished;
+}
+
+// What the last finished run left in the backpack: an automatic run needs something new
+// since then, or it would only repeat itself (in a map with a portal trip each time).
+class LastRun {
+public:
+    // `usedCells` right after the deposit (< 0: not readable); `leftItems`: the stash did not take some items.
+    void Note(int usedCells, bool leftItems) {
+        if (usedCells < 0) return;
+        m_used = usedCells;
+        m_left = leftItems;
+    }
+    void Observe(int usedCells) {
+        if (m_used >= 0 && usedCells < m_used) m_used = usedCells;
+    }
+    // More cells in use than then; or no room for a wanted item (`full`), unless the run
+    // left items it could not deposit: they are what fills the backpack, not something new.
+    bool Grew(int usedCells, bool full) const { return m_used < 0 || usedCells > m_used || (full && !m_left); }
+
+private:
+    int  m_used = -1;
+    bool m_left = false;
+};
+
+// Failed runs of one area: after a few the automatic ones stop there. By the area's id,
+// not our area counter: a portal trip ends in the same map under a new counter.
+class RunFailures {
+public:
+    static constexpr int kPerArea = 3;
+
+    void Observe(const std::string& areaId) {
+        if (areaId != m_areaId) m_count = 0;
+    }
+    void Note(const std::string& areaId) {
+        Observe(areaId);
+        m_areaId = areaId;
+        ++m_count;
+    }
+    void Clear() { m_count = 0; }
+    bool Exhausted() const { return m_count >= kPerArea; }
+
+private:
+    std::string m_areaId;
+    int         m_count = 0;
+};
 
 // ---------------------------------------------------------------------------
 // The stash object
@@ -260,9 +319,9 @@ inline SwitchCheck CheckTabSwitched(const std::vector<TabInfo>& tabs, std::strin
 // listing scanned AFTER the click confirms the move. A window that ended with
 // the item still present (seen in a listing scanned after the window) is one
 // failed attempt; maxConfirmWindows of them = skipped. tabFullSkips skips in a
-// row (no confirmed move between them) = the tab is full. A hold needs no
-// special care: windows that ended during it are judged by the first listing
-// scanned after it.
+// row (no confirmed move between them) = the tab is full: nothing is clicked any
+// more, only the items in flight still get the rest of their window. A hold ends
+// the queue (StashTask plans again).
 
 struct DepositParams {
     int clickDelayMs = 70;
@@ -337,11 +396,12 @@ public:
                 e.state = ItemState::Pending;   // still here: click it again
             }
         }
-        if (!m_tabFull && m_consecutiveSkips >= m_p.tabFullSkips) {
-            m_tabFull = true;
+        if (m_consecutiveSkips >= m_p.tabFullSkips) m_tabFull = true;
+        // Every time, not only when it turns full: an item in flight at that moment becomes
+        // Pending later, and Next() gives out none any more.
+        if (m_tabFull)
             for (auto& e : m_entries)
                 if (e.state == ItemState::Pending) e.state = ItemState::Skipped;
-        }
         for (const auto& e : m_entries)
             if (e.state == ItemState::InFlight || e.state == ItemState::Pending) return State::Running;
         return m_tabFull ? State::TabFull : State::Done;
@@ -390,6 +450,36 @@ private:
     uint64_t           m_lastStamp = 0;
     int                m_consecutiveSkips = 0;
     bool               m_tabFull = false;
+};
+
+// ---------------------------------------------------------------------------
+// The item on the cursor
+// ---------------------------------------------------------------------------
+
+enum class CursorHold : uint8_t { Waiting = 0, Empty, Held, Unknown };
+
+// Is an item on the cursor? Only a scan of the cursor's own inventory tells: no grid on
+// screen shows it, so a full scan never reads it and only repeats an old reading. Just the
+// reading asked for after Begin counts; without one in time the answer is Unknown.
+class CursorCheck {
+public:
+    static constexpr uint64_t kWaitMs = 1500;
+
+    void Begin(uint64_t now) { m_scan.Begin(now); }
+    void Reset() { m_scan.End(); }
+    bool Active() const { return m_scan.Active(); }
+    bool ScanDue(uint64_t now) { return m_scan.SendDue(now); }
+    // `ready`: the cursor's inventory was read in this area, by a scan that began at `stamp`.
+    CursorHold Judge(uint64_t now, bool ready, uint64_t stamp, size_t items) {
+        CursorHold h = CursorHold::Waiting;
+        if (ready && m_scan.AnsweredBy(stamp)) h = items != 0 ? CursorHold::Held : CursorHold::Empty;
+        else if (now - m_scan.SinceMs() >= kWaitMs) h = CursorHold::Unknown;
+        if (h != CursorHold::Waiting) m_scan.End();
+        return h;
+    }
+
+private:
+    TargetedScan m_scan;
 };
 
 }  // namespace fb

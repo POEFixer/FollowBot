@@ -49,12 +49,15 @@ GateResult EvaluateGates(const GameGate& g, const InventoryState& inv, const Gat
     if (!g.foregroundExact) return hold(GateReason::NotForeground);
     if (g.menuVisible) return hold(GateReason::MenuVisible);
     if (g.hostAutomation) return hold(GateReason::HostAutomation);
-    if (p.userActivityPause && in.lastUserActivityMs != 0 && in.now >= in.lastUserActivityMs &&
+    // Input up to the release of the take-over key belongs to the take-over.
+    if (p.userActivityPause && in.lastUserActivityMs > in.overrideReleasedMs && in.now >= in.lastUserActivityMs &&
         in.now - in.lastUserActivityMs < static_cast<uint64_t>(p.userActivityPauseMs))
         return hold(GateReason::UserActivity);
-    if (!in.botOwnsPanel) {
+    // Dead: the death screen comes first. A panel neither holds the respawn nor gets an Esc
+    // (with the death screen up an Esc opens the game menu).
+    if (!in.botOwnsPanel && !in.selfDead) {
         if (!inv.listingFresh) return hold(GateReason::PanelUnknown);
-        if (inv.anyPanelOpen) {
+        if (inv.anyPanelOpen && !in.panelsIgnored) {
             r.closePanel = p.closeForeignPanels && in.foreignPanelSinceMs != 0 && in.now >= in.foreignPanelSinceMs &&
                            in.now - in.foreignPanelSinceMs >= static_cast<uint64_t>(p.closeForeignPanelsAfterMs);
             return hold(GateReason::ForeignPanel);

@@ -17,7 +17,7 @@ namespace {
 int CharacterMatch(const Settings& s, std::string_view character) {
     if (!s.autoSelectByCharacter || character.empty()) return -1;
     for (size_t i = 0; i < s.profiles.size(); ++i) {
-        const std::string& c = s.profiles[i].character;
+        const std::string c = CharacterName(s.profiles[i].character);
         if (!c.empty() && EqualsCI(c, character)) return static_cast<int>(i);
     }
     return -1;

@@ -9,8 +9,9 @@
 // Leader just lost (no vanish yet): keep the last goal for lostHoldMs. Vanish
 // of a kind the bot does not follow through (checkpoint, waypoint, unknown,
 // out of range, or travel off / failed): walk to his last position and wait
-// there, saying why. After our own area change: wait up to reacquireMs for him
-// to appear before reporting "leader not in this area".
+// there, saying why. Followed through a transition inside the area (stairs, a
+// lift) and he ran on: wait where we arrived. After our own area change: wait up
+// to reacquireMs for him to appear before reporting "leader not in this area".
 #pragma once
 
 #include "../travel/WorldClick.h"
@@ -32,6 +33,7 @@ public:
         LostHold,         // he just left sight: keeping the last goal
         Seeking,          // walking to his last known position
         WaitingAtLast,    // at his last position, waiting (reason shown)
+        WaitingBeyond,    // followed him to another part of the area, he is out of sight
         GaveUp            // stuck: retrying after followRetryMs
     };
 
@@ -96,6 +98,7 @@ public:
 private:
     InteractKind m_kind = InteractKind::Stash;
     bool         m_click = true;
+    float        m_range = 0.f;          // how close counts as arrived
     uint32_t     m_targetId = 0;
     WorldClick   m_wc;
     uint64_t     m_startMs = 0;

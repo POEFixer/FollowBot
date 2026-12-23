@@ -355,6 +355,7 @@ RecoveryState StuckRecovery::Tick(const World& w, Mover& mover, PathPlanner& pla
         m_gaveUp = true;
         mover.Stop(act);
         log.Add(LogCat::Stuck, Tr("log_stuck_gave_up"));
+        if (mover.MoveKeyNeverWalked()) log.Add(LogCat::Stuck, Tr("log_stuck_move_key"));
         return RecoveryState::GaveUp;
     }
     return m_step == RecoveryStep::RepathBlock ? RecoveryState::Normal : RecoveryState::Recovering;

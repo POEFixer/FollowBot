@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.7
+
+- Repairs what broke with Path of Exile 2 1.0, and several functions that never worked.
+- Please note: stashing by itself in town and the hideout works for the first time, and it is on by default. From 40 used backpack cells the bot empties the backpack into your stash. Mark the cells that must stay as protected on the Stash tab, or switch off "In town and hideout when the backpack fills".
+- A dead character respawns even when a panel is open or falsely reported as open. The bot sends no Esc while you are dead.
+- "A panel is open" no longer holds the bot when nothing is open: a grid counts only while the game itself shows a panel. If an Esc of the bot closes nothing, the report is ignored; if it opened the game menu, the bot closes the menu again.
+- The bot recognises the game menu of 1.0, and it waits while the Atlas, the world map, the passive tree, a shop, an exchange or a chest that shows its items is open.
+- The death screen has one respawn button, and the bot now reads what it says. New option "Also respawn in town or the hideout" replaces the two old ones. In a party it waits while the button is greyed, and it keeps trying slowly instead of giving up.
+- The emergency exit works while a panel is open.
+- The decision log names what holds the bot.
+- Portals: map device portals, portals with a skin and the Divine hideout's portals are recognised, and the kind of a portal is read correctly.
+- Stairs, ladders and lifts inside one area are taken when the leader used them in sight, and arriving on the other side counts as arrived.
+- A leader who takes a waypoint next to an open portal is no longer followed through that portal.
+- "Area transitions" and "Boss arenas" are one switch now, because the game marks most arena entrances as ordinary transitions. "Area transitions" decides for both: a "Boss arenas" switch you had turned off no longer keeps the bot out.
+- In narrow passages the bot no longer blocks its own way for 20 seconds, so it opens doors soon.
+- A leader's name with a space or @ around it is found.
+- The backpack is read while the inventory is closed: "backpack full", stashing by itself and the trip out of a map work now.
+- The way back from a stash trip uses the map device's portals.
+- An item on the cursor really stops the bot before it clicks in the stash.
+- Sevira's Signets count as Fragments. Names of unique items in your lists are English.
+- Aggressive mode attacks any enemy in the combat radius, also one far from the leader.
+- Monsters that still hide underground do not block looting and sprinting.
+- A twitch of the mouse no longer pauses the bot, and slow movement does. The Pause key is recognised.
+- Charms are gone from flask rules: the game uses them by itself.
+- The instructions for the Move key were wrong: "Move only" is chosen in a slot of the skill bar, and the bot needs that slot's key. When the key does not move the character, the bot says so.
+
 ## 1.0.6
 
 - Built with the current plugin SDK headers (desktop 398: Path of Exile 2 1.0). Nothing changes in what the plugin does.

@@ -47,8 +47,7 @@ constexpr const char* kModeKeys[] = {I18n::Key("skills_mode_passive"), I18n::Key
                                      I18n::Key("skills_mode_aggressive")};
 constexpr const char* kPressKeys[] = {I18n::Key("skills_press_tap"), I18n::Key("skills_press_hold"),
                                       I18n::Key("skills_press_channel")};
-constexpr const char* kBeltKeys[] = {I18n::Key("skills_belt_not_checked"), I18n::Key("belt_flask_1"), I18n::Key("belt_flask_2"),
-                                     I18n::Key("belt_charm_1"), I18n::Key("belt_charm_2"), I18n::Key("belt_charm_3")};
+constexpr const char* kBeltKeys[] = {I18n::Key("skills_belt_not_checked"), I18n::Key("belt_flask_1"), I18n::Key("belt_flask_2")};
 
 struct MouseButtonChoice {
     int         vk;
@@ -693,14 +692,20 @@ void FollowBotPlugin::DrawTabSkills() {
         {
             const LabelColumn col({I18n::Tr("skills_belt_slot")});
             col.Row(I18n::Tr("skills_belt_slot"));
-            int slot = std::clamp(r.flaskSlot + 1, 0, 5);
-            const std::vector<const char*> belt = ui::TrAll(kBeltKeys);
-            if (PluginUi::Combo("##slot", slot, belt.data(), static_cast<int>(belt.size()))) {
+            std::vector<const char*> belt = ui::TrAll(kBeltKeys);
+            const int offered = static_cast<int>(belt.size());
+            int slot = r.flaskSlot + 1;
+            if (IsCharmSlot(r.flaskSlot)) {   // saved by an older version: shown as it is, not offered
+                slot = offered;
+                belt.push_back(I18n::Tr(BeltSlotName(r.flaskSlot)));
+            }
+            if (PluginUi::Combo("##slot", slot, belt.data(), static_cast<int>(belt.size())) && slot < offered) {
                 r.flaskSlot = slot - 1;
                 changed = true;
             }
             Tip(I18n::Tr("skills_belt_slot_tip"));
         }
+        if (r.kind == RuleKind::Flask && IsCharmSlot(r.flaskSlot)) ui::Warning(I18n::Tr("skills_charm_warning"));
         ImGui::BeginDisabled(r.flaskSlot < 0);
         changed |= Check(I18n::Tr("skills_skip_active"), "skipActive", &r.flaskSkipIfActive, I18n::Tr("skills_skip_active_tip"));
         ImGui::EndDisabled();

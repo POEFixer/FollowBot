@@ -24,6 +24,13 @@ constexpr uint64_t kUnreachableRetryPauseMs = 1500;
 constexpr float    kGoneNearCells = 40.f;    // a remembered object this close and unseen ...
 constexpr uint64_t kGoneAfterMs = 2000;      // ... this long is gone
 constexpr uint64_t kUnreachableFailMs = 4000;
+constexpr uint64_t kJumpMaxAgeMs = 60000;    // his jump this long ago no longer tells where he is
+constexpr int      kLeaderSnapCells = 3;     // walkable ground this close to him counts as where he stands
+constexpr float    kSameObjectCells = 3.f;
+constexpr uint64_t kClosedLookMs = 250;      // looking again at a transition that cannot be clicked yet
+constexpr uint64_t kRouteLookMs = 1000;      // ... at routes: a search each time
+constexpr int      kAgainLooks = 60;         // looks after a revival, then what was not taken again is dropped
+constexpr size_t   kMaxCrossings = 8;
 
 std::mutex g_diagMu;
 TravelDiag g_diag;
@@ -54,6 +61,13 @@ const char* ObjectWord(InteractKind k) {
     }
 }
 
+// Appends `j`; an earlier entry of the same object goes.
+void AddCrossing(std::vector<LeaderJump>& list, const LeaderJump& j) {
+    std::erase_if(list, [&](const LeaderJump& o) { return o.interactableId == j.interactableId; });
+    if (list.size() >= kMaxCrossings) list.erase(list.begin());
+    list.push_back(j);
+}
+
 }  // namespace
 
 TravelDiag TravelTask::Diagnostics() {
@@ -69,9 +83,23 @@ bool TravelTask::WantsToStart(BotContext& ctx) {
     const World& w = ctx.w;
     const LeaderState& L = w.leader;
     const VanishInfo& v = L.vanish;
+    m_jump = LeaderJump{};
+    if (m_inSight && m_phase != Phase::Idle) {
+        // Following him inside this area was interrupted: go on while he is still cut off from us by it.
+        if (w.gate.areaCounter == m_startArea && LeaderCutOff(ctx) && !TookAnotherWay(ctx)) {
+            if (m_resumes < kMaxResumes) return true;
+            GiveUpInterrupted(ctx, m_kind);
+        } else if (w.gate.areaCounter != m_startArea && m_phase == Phase::WaitArea) {
+            NoteLedOut();
+        }
+        m_phase = Phase::Idle;
+        m_inSight = false;
+    }
+    if (L.visible) return WantsToCross(ctx) || WantsToCrossAgain(ctx);
+    if (WantsToCrossAgain(ctx)) return true;
     if (!v.active || !IsFollowThroughVanish(v.kind)) return false;
     // He vanished in THIS area (our own area change since then = nothing to follow here).
-    if (L.visible || L.lastSeenArea != w.gate.areaCounter) return false;
+    if (L.lastSeenArea != w.gate.areaCounter) return false;
     const TravelSettings& s = ctx.p.travel;
     if (v.atMs == m_finishedVanishAtMs) {
         // Ended already; only a stranded wait (seekOnFailure off) resumes after a hold.
@@ -100,18 +128,21 @@ bool TravelTask::WantsToStart(BotContext& ctx) {
     }
     if (v.kind == VanishKind::Portal) {
         // Only a portal of a plausible kind: a wrong kind read or an unset portal is not his way out.
-        if (const Interactable* used = w.FindInteractable(v.interactableId)) {
-            const travel::PortalVerdict pv = travel::ClassifyPortalKind(used->portalType, s.followOtherPortalKinds);
+        // A usable one next to it can be (Tick picks it within the same reach).
+        const Interactable* used = w.FindInteractable(v.interactableId);
+        const travel::PortalVerdict pv =
+            used ? travel::ClassifyPortalKind(used->portalType, s.followOtherPortalKinds) : travel::PortalVerdict::Follow;
+        if (pv != travel::PortalVerdict::Follow &&
+            !travel::ResolveTarget(w.interactables, 0, InteractKind::Portal, v.lastGrid, travel::ReachPastRefused(pv, s), s,
+                                   used->id)) {
             if (pv == travel::PortalVerdict::OtherKindOff) {
                 notFollowed(TrF("travel_why_other_portal", {{"kind", Tr(travel::PortalKindName(used->portalType))},
                                                             {"setting", Tr("travel_follow_other_portals")}}));
-                return false;
-            }
-            if (pv != travel::PortalVerdict::Follow) {
+            } else {
                 notFollowed(TrF("travel_why_portal_kind", {{"number", Num("%d", used->portalType)},
                                                            {"kind", Tr(travel::PortalKindName(used->portalType))}}));
-                return false;
             }
+            return false;
         }
     }
     const MoverParams& mp = ctx.mover.Params();
@@ -120,27 +151,239 @@ bool TravelTask::WantsToStart(BotContext& ctx) {
         return false;
     }
     if (v.atMs == m_vanishAtMs && m_resumes >= kMaxResumes) {
-        // Interrupted again and again (holds, preemption): stop retrying this one.
-        m_finishedVanishAtMs = v.atMs;
-        m_phase = Phase::Idle;
-        const LocText why = Tr("travel_why_interrupted");
-        ctx.log.Add(LogCat::Travel, TrF("log_travel_given_up", {{"kind", Tr(VanishKindName(v.kind))}, {"why", why}}));
-        EditDiag([&](TravelDiag& d) {
-            d.state = Key("travel_state_failed");
-            d.lastFailure = why;
-            d.lastFailureMs = ctx.now;
-            ++d.failed;
-        });
+        GiveUpInterrupted(ctx, v.kind);
         return false;
     }
     return true;
 }
 
+// Interrupted again and again (holds, preemption): stop retrying this one.
+void TravelTask::GiveUpInterrupted(BotContext& ctx, VanishKind kind) {
+    m_finishedVanishAtMs = m_vanishAtMs;
+    m_phase = Phase::Idle;
+    const LocText why = Tr("travel_why_interrupted");
+    ctx.log.Add(LogCat::Travel, TrF("log_travel_given_up", {{"kind", Tr(VanishKindName(kind))}, {"why", why}}));
+    EditDiag([&](TravelDiag& d) {
+        d.state = Key("travel_state_failed");
+        d.lastFailure = why;
+        d.lastFailureMs = ctx.now;
+        ++d.failed;
+    });
+}
+
+// Whether following him inside this area is possible at all right now.
+bool TravelTask::CanCross(const BotContext& ctx) const {
+    const World& w = ctx.w;
+    const MoverParams& mp = ctx.mover.Params();
+    if (!w.self.valid || !ctx.planner.Grid() || (mp.moveKey <= 0 && !mp.clickToMove)) return false;
+    // A ladder in town is walking after him, not leaving with him.
+    return !(w.gate.isTown || w.gate.isHideout) || ctx.p.follow.followInTownHideout;
+}
+
+// He is in sight. Stairs, a lift or an arena entrance of this area he took meanwhile: his position jumped away from
+// next to it, no walking route leads to him, and one leads to it. One decision per jump.
+bool TravelTask::WantsToCross(BotContext& ctx) {
+    using travel::Route;
+    const World& w = ctx.w;
+    const std::vector<LeaderJump>& jumps = w.leader.jumps;
+    const TravelSettings& s = ctx.p.travel;
+    if (jumps.empty() || jumps.back().atMs <= m_jumpsDoneMs || ctx.now < m_jumpsLookMs) return false;
+    if (!CanCross(ctx)) return false;
+    const uint64_t done = m_jumpsDoneMs;
+    m_jumpsDoneMs = jumps.back().atMs;
+    if (!s.followTransitions) return false;
+    bool open = false;
+    auto lookAgain = [&](const LeaderJump& j, uint64_t ms) {
+        if (!open) m_jumpsDoneMs = j.atMs - 1;
+        open = true;
+        m_jumpsLookMs = (std::max)(m_jumpsLookMs, ctx.now + ms);
+    };
+    Route toHim = Route::Unknown;
+    bool searched = false;
+    for (const LeaderJump& j : jumps) {
+        if (j.atMs <= done || ctx.now - j.atMs > kJumpMaxAgeMs) continue;
+        const Interactable* it = w.FindInteractable(j.interactableId);
+        if (!it || it->kind != j.interactKind || LedOutBefore(w, it->grid)) continue;
+        if (!it->targetable) {
+            lookAgain(j, kClosedLookMs);   // it may be busy with him, or report late
+            continue;
+        }
+        if (!searched) toHim = RouteToLeader(ctx);
+        searched = true;
+        if (toHim == Route::Yes) {
+            m_jumpsDoneMs = jumps.back().atMs;
+            return false;
+        }
+        const Route toIt = toHim == Route::No ? travel::RouteOnFoot(*ctx.planner.Grid(), w.self.grid, it->grid,
+                                                                    static_cast<int>(s.interactRange))
+                                              : Route::Unknown;
+        if (toIt == Route::Yes) {
+            m_jump = j;
+            m_jumpsDoneMs = j.atMs;   // the later ones wait until we are through this one
+            m_again.clear();
+            return true;
+        }
+        // One of us stands off the walkable grid at this moment, or it lies beyond a transition we take again first.
+        if (toIt == Route::Unknown || !m_again.empty()) lookAgain(j, kRouteLookMs);
+    }
+    return false;
+}
+
+// Back to life before a transition of this area we had followed him through: he is still beyond it, so take it once
+// more. Of several the last one we took from where we stand leads to him.
+bool TravelTask::WantsToCrossAgain(BotContext& ctx) {
+    using travel::Route;
+    const World& w = ctx.w;
+    const LeaderState& L = w.leader;
+    if (m_again.empty() || ctx.now < m_againLookMs) return false;
+    if (w.gate.areaCounter != m_crossingsArea || !ctx.p.travel.followTransitions || m_againLooks <= 0) {
+        m_again.clear();
+        return false;
+    }
+    if (!CanCross(ctx) || (!L.visible && L.lastSeenArea != w.gate.areaCounter)) return false;
+    m_againLookMs = ctx.now + kRouteLookMs;
+    --m_againLooks;
+    // Not seen since we went through after him: his last position is on this side of it.
+    const bool unseen = !L.visible && L.vanish.active && L.vanish.atMs == ctx.mem.crossedVanishMs;
+    const Route toHim = RouteToLeader(ctx);
+    for (size_t i = m_again.size(); i-- > 0;) {
+        const LeaderJump c = m_again[i];
+        const bool hisLast = unseen && c.atMs == L.vanish.atMs;
+        const Interactable* it = w.FindInteractable(c.interactableId);
+        if (!it || it->kind != c.interactKind) continue;
+        if (!hisLast && toHim != Route::No) continue;
+        if (travel::RouteOnFoot(*ctx.planner.Grid(), w.self.grid, it->grid,
+                                static_cast<int>(ctx.p.travel.interactRange)) != Route::Yes)
+            continue;
+        // He is beyond this one, and it is closed: an older one would only lead away from him.
+        if (!hisLast && !it->targetable) return false;
+        m_again.erase(m_again.begin(), m_again.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+        if (hisLast) {
+            // The same vanish, followed anew.
+            m_finishedVanishAtMs = m_vanishAtMs = 0;
+            ctx.mem.crossedVanishMs = 0;
+            return false;
+        }
+        m_jump = c;
+        m_jump.atMs = ctx.now;
+        m_jump.interactGrid = m_jump.from = it->grid;
+        return true;
+    }
+    // He is with us. Not believed at once: our position may still be the one we died at.
+    if (toHim == Route::Yes && !unseen && m_againLooks < kAgainLooks - 2) {
+        m_again.clear();
+        ForgetCrossingsFromHere(ctx);
+    }
+    return false;
+}
+
+void TravelTask::OnRevived(BotContext& ctx) {
+    const uint32_t area = ctx.w.gate.areaCounter;
+    if (area != m_crossingsArea) {
+        m_crossings.clear();
+        m_again.clear();
+    }
+    if (m_crossings.empty()) return;
+    std::vector<LeaderJump> again = m_crossings;
+    for (const LeaderJump& j : m_again) AddCrossing(again, j);   // left from an earlier death: they come after these
+    if (m_inSight && m_phase != Phase::Idle && m_startArea == area) {
+        // The one we were walking to lies beyond them as well.
+        LeaderJump j;
+        j.interactableId = m_usedId;
+        j.interactKind = m_targetKind;
+        AddCrossing(again, j);
+        m_phase = Phase::Idle;
+        m_inSight = false;
+    }
+    m_again = std::move(again);
+    m_againLookMs = 0;
+    m_againLooks = kAgainLooks;
+}
+
+// Transitions that start where we stand lead away from here: they are no way to him any more.
+void TravelTask::ForgetCrossingsFromHere(const BotContext& ctx) {
+    const NavGrid* grid = ctx.planner.Grid();
+    if (!grid) return;
+    std::erase_if(m_crossings, [&](const LeaderJump& o) {
+        const Interactable* it = ctx.w.FindInteractable(o.interactableId);
+        return it && travel::RouteOnFoot(*grid, ctx.w.self.grid, it->grid,
+                                         static_cast<int>(ctx.p.travel.interactRange)) == travel::Route::Yes;
+    });
+}
+
+// The click moved us through a transition inside this area.
+void TravelTask::NoteCrossing(const BotContext& ctx) {
+    const World& w = ctx.w;
+    if (w.gate.areaCounter != m_crossingsArea) {
+        m_crossings.clear();
+        m_again.clear();
+        m_crossingsArea = w.gate.areaCounter;
+    }
+    if (m_targetKind == InteractKind::Portal || m_targetId == 0) return;
+    LeaderJump j;
+    j.atMs = m_vanishAtMs;
+    j.interactableId = m_targetId;
+    j.interactKind = m_targetKind;
+    ForgetCrossingsFromHere(ctx);   // with him on this side now
+    AddCrossing(m_crossings, j);
+    m_againLookMs = 0;
+    m_againLooks = kAgainLooks;
+}
+
+// Whether a walking route leads from us to where he is (or was last seen).
+travel::Route TravelTask::RouteToLeader(const BotContext& ctx) const {
+    const NavGrid* grid = ctx.planner.Grid();
+    const LeaderState& L = ctx.w.leader;
+    return grid ? travel::RouteOnFoot(*grid, ctx.w.self.grid, L.visible ? L.info.grid : L.lastGrid, kLeaderSnapCells)
+                : travel::Route::Unknown;
+}
+
+// He left our side through another transition after the jump we follow: the old one no longer leads to him. His
+// latest way from our side decides; a jump on his side (a dash next to its other end) says nothing.
+bool TravelTask::TookAnotherWay(const BotContext& ctx) const {
+    const NavGrid* grid = ctx.planner.Grid();
+    if (!grid) return false;
+    bool other = false;
+    for (const LeaderJump& j : ctx.w.leader.jumps)
+        if (j.atMs > m_jumpsDoneMs &&
+            travel::RouteOnFoot(*grid, ctx.w.self.grid, j.from, kLeaderSnapCells) == travel::Route::Yes)
+            other = j.interactableId != m_usedId;
+    return other;
+}
+
+bool TravelTask::LedOutBefore(const World& w, const Vec2& object) const {
+    return !m_ledOutHash.empty() && w.gate.areaHash == m_ledOutHash && Dist(object, m_ledOutGrid) <= kSameObjectCells;
+}
+
+void TravelTask::NoteLedOut() {
+    m_ledOutHash = m_startHash;
+    m_ledOutGrid = m_anchor;
+}
+
+// Whether our own position jumped since the last look.
+bool TravelTask::SelfJumped(const World& w, uint64_t now) {
+    if (!w.self.valid) return false;
+    const bool jumped = m_haveSelf && PositionJumped(m_selfGrid, w.self.grid, now - m_selfMs);
+    m_haveSelf = true;
+    m_selfGrid = w.self.grid;
+    m_selfMs = now;
+    return jumped;
+}
+
 void TravelTask::Start(BotContext& ctx) {
     const World& w = ctx.w;
-    const VanishInfo& v = w.leader.vanish;
     const TravelSettings& s = ctx.p.travel;
-    const bool resume = v.atMs == m_vanishAtMs && m_phase != Phase::Idle;
+    const bool cross = m_jump.atMs != 0;
+    VanishInfo v = w.leader.vanish;
+    if (cross) {
+        v.atMs = m_jump.atMs;
+        v.kind = m_jump.interactKind == InteractKind::BossArena ? VanishKind::BossArena : VanishKind::Transition;
+        v.interactableId = m_jump.interactableId;
+        v.interactGrid = m_jump.interactGrid;
+        v.lastGrid = m_jump.from;
+        m_jump = LeaderJump{};
+    }
+    const bool resume = !cross && m_phase != Phase::Idle && (m_inSight || v.atMs == m_vanishAtMs);
     m_startArea = w.gate.areaCounter;
     m_click.Abort(ctx);
     if (resume) {
@@ -157,6 +400,9 @@ void TravelTask::Start(BotContext& ctx) {
         return;
     }
 
+    m_inSight = cross;
+    m_startHash = w.gate.areaHash;
+    m_haveSelf = m_pressed = m_crossed = false;
     m_vanishAtMs = v.atMs;
     m_kind = v.kind;
     m_targetKind = travel::TargetKindFor(v.kind);
@@ -165,6 +411,11 @@ void TravelTask::Start(BotContext& ctx) {
     m_excludeId = 0;
     m_leaderLast = v.lastGrid;
     m_anchor = v.interactableId != 0 ? v.interactGrid : v.lastGrid;
+    m_reach = cross ? -1.f : s.fallbackRadius;
+    if (v.kind == VanishKind::Portal) {
+        if (const Interactable* used = w.FindInteractable(v.interactableId))
+            m_reach = travel::ReachPastRefused(travel::ClassifyPortalKind(used->portalType, s.followOtherPortalKinds), s);
+    }
     m_attempts = 0;
     m_resumes = 0;
     m_firstStartMs = ctx.now;
@@ -176,9 +427,14 @@ void TravelTask::Start(BotContext& ctx) {
     NewAttemptDeadline(ctx);
 
     const float dist = Dist(w.self.grid, m_anchor);
-    ctx.log.Add(LogCat::Travel, TrF("log_travel_following", {{"kind", Tr(VanishKindName(v.kind))},
-                                                             {"id", Num("%u", v.interactableId)},
-                                                             {"cells", Num("%.0f", dist)}}));
+    if (cross)
+        ctx.log.Add(LogCat::Travel, TrF("log_travel_crossed", {{"object", Tr(ObjectWord(m_targetKind))},
+                                                               {"id", Num("%u", v.interactableId)},
+                                                               {"cells", Num("%.0f", dist)}}));
+    else
+        ctx.log.Add(LogCat::Travel, TrF("log_travel_following", {{"kind", Tr(VanishKindName(v.kind))},
+                                                                 {"id", Num("%u", v.interactableId)},
+                                                                 {"cells", Num("%.0f", dist)}}));
     EditDiag([&](TravelDiag& d) {
         d.haveVanish = true;
         d.vanishAtMs = v.atMs;
@@ -272,6 +528,7 @@ void TravelTask::BeginClick(BotContext& ctx, const Interactable& it) {
     p.approachTimeoutMs = travel::ApproachTimeoutMs(Dist(w.self.grid, it.grid));
     p.button = VK_LBUTTON;
     m_click.Start(MakeTarget(it), p, ctx.now);
+    m_routeChecked = false;
     m_phase = Phase::Click;
     m_phaseMs = ctx.now;
     EditDiag([&](TravelDiag& d) { d.detail = Tr("travel_diag_clicking"); });
@@ -319,7 +576,7 @@ TaskStatus TravelTask::Finish(BotContext& ctx, TaskStatus st, const LocText& why
     if (st == TaskStatus::Done) {
         m_fail.clear();
         m_phase = Phase::Idle;
-        const bool arrived = ctx.w.gate.areaCounter != m_startArea;
+        const bool arrived = m_crossed || ctx.w.gate.areaCounter != m_startArea;
         ctx.log.Add(LogCat::Travel, TrF(arrived ? Key("log_travel_arrived") : Key("log_travel_ended"),
                                         {{"why", why}, {"seconds", Num("%.1f", secs)}}));
         EditDiag([&](TravelDiag& d) {
@@ -331,7 +588,7 @@ TaskStatus TravelTask::Finish(BotContext& ctx, TaskStatus st, const LocText& why
     }
     m_fail = why;
     ctx.log.Add(LogCat::Travel, TrF("log_travel_failed", {{"seconds", Num("%.1f", secs)}, {"why", why}}));
-    const bool strand = !ctx.p.travel.seekOnFailure;
+    const bool strand = !ctx.p.travel.seekOnFailure && !m_inSight;
     EditDiag([&](TravelDiag& d) {
         d.state = strand ? Key("travel_state_failed_staying") : Key("travel_state_failed");
         d.detail = why;
@@ -343,7 +600,7 @@ TaskStatus TravelTask::Finish(BotContext& ctx, TaskStatus st, const LocText& why
         // "Walk to his last position after a failed travel" is off: stay here (Running) until he shows up.
         m_phase = Phase::Stranded;
         m_phaseMs = ctx.now;
-        ctx.mem.lastError = TrF("error_travel", {{"why", why}});
+        ctx.mem.NoteError(TrF("error_travel", {{"why", why}}), ctx.now);
         ctx.log.Add(LogCat::Travel, Tr("log_travel_staying"));
         return TaskStatus::Running;
     }
@@ -383,15 +640,40 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
     const LeaderState& L = w.leader;
     const TravelSettings& s = ctx.p.travel;
 
+    const LocText word = Tr(ObjectWord(m_targetKind));
+    const bool jumped = SelfJumped(w, ctx.now);
+
     // Our area changed (the click worked, or anything else moved us): FollowTask
     // reacquires the leader there.
     if (w.gate.areaCounter != m_startArea) {
+        if (m_inSight && m_pressed) {
+            // He is still in the area we left: this was not his way.
+            NoteLedOut();
+            return Finish(ctx, TaskStatus::Failed, Tr("travel_why_led_out"));
+        }
         return Finish(ctx, TaskStatus::Done,
                       w.gate.areaId.empty() ? Tr("travel_now_in_new_area")
                                             : TrF("travel_now_in", {{"area", w.gate.areaId}}));
     }
-    // He is in sight again: nothing to follow (also ends a stranded wait).
-    if (L.visible) return Finish(ctx, TaskStatus::Done, Tr("travel_leader_in_sight"));
+    // The click moved us to another part of this area.
+    if (jumped && m_pressed) {
+        m_crossed = true;
+        if (!m_inSight) ctx.mem.crossedVanishMs = m_vanishAtMs;
+        NoteCrossing(ctx);
+        ctx.planner.Clear();   // the path is on the side we left
+        return Finish(ctx, TaskStatus::Done, Tr("travel_now_beyond"));
+    }
+    if (L.visible && !m_inSight) {
+        // He is in sight again: nothing to follow (also ends a stranded wait) ...
+        if (m_phase == Phase::Stranded || m_targetKind == InteractKind::Portal || LedOutBefore(w, m_anchor) ||
+            !LeaderCutOff(ctx))
+            return Finish(ctx, TaskStatus::Done, Tr("travel_leader_in_sight"));
+        // ... unless on ground we cannot walk to: what he took leads there. Only that very object, then.
+        m_inSight = true;
+        m_reach = -1.f;
+        m_targetId = m_usedId;
+        if (!L.jumps.empty()) m_jumpsDoneMs = L.jumps.back().atMs;
+    }
 
     if (m_phase == Phase::Stranded) {
         ctx.stuck.NoteIdle(w, ctx.now);
@@ -408,8 +690,8 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
         SetDetail(ctx, TrF("travel_detail_retry", {{"attempt", Num("%d", m_attempts + 1)}, {"max", Num("%d", s.maxAttempts)}}));
         return TaskStatus::Running;
     }
+    if (m_phase == Phase::Seek) m_pressed = false;   // walking up again: only the next click moves us through
 
-    const LocText word = Tr(ObjectWord(m_targetKind));
     ctx.report.markers.push_back({m_leaderLast, 0xFF40C0FFu, Key("marker_his_last")});
 
     if (m_phase == Phase::WaitArea) {
@@ -429,7 +711,7 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
 
     // The object to click, re-resolved every tick.
     const Interactable* t =
-        travel::ResolveTarget(w.interactables, m_targetId, m_targetKind, m_leaderLast, s.fallbackRadius, s, m_excludeId);
+        travel::ResolveTarget(w.interactables, m_targetId, m_targetKind, m_leaderLast, m_reach, s, m_excludeId);
     if (t && t->id != m_targetId) {
         m_targetId = t->id;
         ctx.log.Add(LogCat::Travel, TrF(t->id == m_usedId ? Key("log_travel_using_his") : Key("log_travel_using_other"),
@@ -463,7 +745,13 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
             EnterSeek(ctx);
         } else {
             m_click.UpdateTarget(MakeTarget(*t));
+            if (m_click.CursorCritical()) m_pressed = true;
             const WorldClickStatus st = m_click.Tick(ctx);
+            if (m_inSight && !m_routeChecked && m_click.CursorCritical()) {
+                // About to click: he may have come back while we walked.
+                m_routeChecked = true;
+                if (!LeaderCutOff(ctx)) return Finish(ctx, TaskStatus::Done, Tr("travel_leader_on_foot"));
+            }
             if (st == WorldClickStatus::Clicked) {
                 m_clickMs = ctx.now;
                 m_phase = Phase::WaitArea;

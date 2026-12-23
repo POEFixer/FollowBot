@@ -121,6 +121,13 @@ bool NavOverlay::Expire(uint64_t nowMs) {
     return false;
 }
 
+bool NavOverlay::DropBlocks() {
+    if (m_blocks.empty()) return false;
+    m_blocks.clear();
+    ++m_gen;
+    return true;
+}
+
 bool NavOverlay::IsBlocked(int x, int y) const {
     for (const Block& b : m_blocks) {
         const int dx = x - b.cx, dy = y - b.cy;

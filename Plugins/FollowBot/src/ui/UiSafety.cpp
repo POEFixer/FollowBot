@@ -29,8 +29,7 @@ void FollowBotPlugin::DrawTabSafety() {
     Heading(ICON_FA_SKULL, I18n::Tr("safety_death"), I18n::Tr("safety_death_help"));
     changed |= Check(I18n::Tr("safety_auto_respawn"), "autoRespawn", &d.autoRespawn, I18n::Tr("safety_auto_respawn_tip"));
     ImGui::BeginDisabled(!d.autoRespawn);
-    changed |= Check(I18n::Tr("safety_prefer_cp"), "preferCp", &d.preferCheckpoint, I18n::Tr("safety_prefer_cp_tip"));
-    changed |= Check(I18n::Tr("safety_generic"), "genericResp", &d.allowGenericRespawn, I18n::Tr("safety_generic_tip"));
+    changed |= Check(I18n::Tr("safety_elsewhere"), "respElsewhere", &d.respawnElsewhere, I18n::Tr("safety_elsewhere_tip"));
     {
         const LabelColumn col({I18n::Tr("safety_resp_delay"), I18n::Tr("safety_random_extra"), I18n::Tr("safety_retry_every"),
                                I18n::Tr("safety_tries")});

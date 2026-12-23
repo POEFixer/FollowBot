@@ -14,10 +14,13 @@ namespace {
 // Emergency exit: ticks to retry /exit while the action gate defers it (a cast
 // or click just went out) before stopping with the reason.
 constexpr int kEmergencyExitTries = 5;
+// An error stays in the status window this long; the decision log keeps it.
+constexpr uint64_t kErrorShownMs = 60000;
 }  // namespace
 
 void Brain::OnStart(BotContext& ctx) {
     AbortExclusive(ctx);
+    m_stash.Reset();
     m_follow.Abort(ctx);
     ctx.mover.Stop(ctx.act);
     ctx.act.ReleaseAll();
@@ -25,7 +28,7 @@ void Brain::OnStart(BotContext& ctx) {
     ctx.planner.Clear();
     m_skills.Reset();
     m_deadHold = false;
-    m_foreignPanelSinceMs = 0;
+    m_panels.Reset();
     m_exitTries = 0;
     const uint32_t area = ctx.mem.area;
     const bool haveArea = ctx.mem.haveArea;
@@ -81,11 +84,16 @@ void Brain::EndExclusive(BotContext& ctx, TaskStatus st) {
     else
         ctx.log.Add(LogCat::Task,
                     TrF("log_task_ended_why", {{"task", task}, {"status", Tr(TaskStatusName(st))}, {"why", extra}}));
-    if (st == TaskStatus::Failed && !extra.empty()) ctx.mem.lastError = TrF("error_task_failed", {{"task", task}, {"why", extra}});
+    if (st == TaskStatus::Failed && !extra.empty()) ctx.mem.NoteError(TrF("error_task_failed", {{"task", task}, {"why", extra}}), ctx.now);
     ctx.mover.Stop(ctx.act);
     ctx.stuck.Reset(ctx.now);
     ctx.act.SetUiTaskActive(false);
     m_exclusive = nullptr;
+}
+
+LocText Brain::HoldReason(GateReason why) const {
+    if (why != GateReason::ForeignPanel || m_panels.Open().empty()) return Tr(GateReasonText(why));
+    return TrF("gate_foreign_panel_named", {{"panel", Tr(GateReasonText(why))}, {"grids", PanelGridNames(m_panels.Open())}});
 }
 
 void Brain::Hold(BotContext& ctx, GateReason why, bool closePanel) {
@@ -100,13 +108,16 @@ void Brain::Hold(BotContext& ctx, GateReason why, bool closePanel) {
     // Standing still is not "stuck": disarm the detector (the history is kept),
     // or the first walking tick after the hold compares against a pre-hold sample.
     ctx.stuck.NoteIdle(ctx.w, ctx.now);
-    if (closePanel && ctx.now - m_lastEscMs > 1500) {
-        m_lastEscMs = ctx.now;
-        ctx.log.Add(LogCat::Gate, Tr("log_gate_closing_panel"));
-        ctx.act.TapKey(VK_ESCAPE, 30);
-    }
-    if (why != m_gate) ctx.log.Add(LogCat::Gate, TrF("log_gate_holding", {{"why", Tr(GateReasonText(why))}}));
+    const LocText text = HoldReason(why);
+    if (why != m_gate || !(text == m_holdText)) ctx.log.Add(LogCat::Gate, TrF("log_gate_holding", {{"why", text}}));
+    m_holdText = text;
     m_gate = why;
+    // Esc: a panel the bot did not open (the option), or the game menu an earlier Esc of the bot opened.
+    const bool closeMenu = why == GateReason::EscapeMenu && m_panels.OwnMenu();
+    if ((closePanel || closeMenu) && m_panels.EscDue(ctx.now) && ctx.act.TapKey(VK_ESCAPE, 30) == ActResult::Ok) {
+        ctx.log.Add(LogCat::Gate, Tr(closeMenu ? Key("log_gate_closing_menu") : Key("log_gate_closing_panel")));
+        m_panels.OnEscSent(ctx.now);
+    }
 }
 
 void Brain::TrackArea(BotContext& ctx) {
@@ -120,18 +131,57 @@ void Brain::TrackArea(BotContext& ctx) {
     ctx.mem.lootBlacklist.clear();   // entity ids are per area
     ctx.planner.Clear();
     if (g.isMap) {
-        if (death::IsNewMapInstance(m_lastMapId, m_lastMapHash, g.areaId, g.areaHash)) {
+        if (death::IsNewMapInstance(m_lastMapId, m_lastMapHash, g.areaId, g.areaHash, m_death.Pending())) {
             m_lastMapId = g.areaId;
             m_lastMapHash = g.areaHash;
             ctx.mem.deathsMap = 0;
-        } else if (!death::KnownAreaHash(m_lastMapHash)) {
-            m_lastMapHash = g.areaHash;   // the same instance, its hash known now
+        } else if (death::KnownAreaHash(g.areaHash)) {
+            m_lastMapHash = g.areaHash;   // known only now, or the party was respawned in a new instance
         }
     }
     if (!first) {
         if (g.areaId.empty()) ctx.log.Add(LogCat::General, Tr("log_entered_new_area"));
         else ctx.log.Add(LogCat::General, TrF("log_entered_area", {{"area", g.areaId}}));
     }
+}
+
+// HP below the threshold in a map -> /exit once, then stop. The command can wait
+// behind the action gate (a cast or click just went out): hold still and retry for a
+// few ticks; the stop reason says whether /exit was sent.
+bool Brain::EmergencyExit(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
+    const World& w = ctx.w;
+    const SafetySettings& sf = ctx.s.global.safety;
+    if (!(in.running && sf.emergencyExit && w.gate.isMap && w.self.valid && !w.self.dead && w.self.hpMax > 0 &&
+          w.self.hpPct < static_cast<float>(sf.emergencyExitHpPct))) {
+        m_exitTries = 0;
+        return false;
+    }
+    if (m_exitTries == 0)
+        ctx.log.Add(LogCat::General, TrF("log_emergency_exit", {{"life", Num("%.0f", w.self.hpPct)},
+                                                                 {"threshold", Num("%d", sf.emergencyExitHpPct)}}));
+    m_gate = GateReason::None;
+    out.gate = GateReason::None;
+    AbortExclusive(ctx);
+    m_follow.Abort(ctx);
+    ctx.mover.Stop(ctx.act);
+    ctx.act.ReleaseAll();
+    ctx.stuck.NoteIdle(ctx.w, ctx.now);
+    const ActResult r = ctx.act.TypeChatCommand("/exit");
+    const bool deferred = r == ActResult::NotReady || r == ActResult::CursorBusy;
+    if (r == ActResult::Ok) {
+        m_exitTries = 0;
+        out.stopBot = true;
+        out.stopReason = Tr("stop_emergency_exit");
+    } else if (deferred && ++m_exitTries < kEmergencyExitTries) {
+        ctx.log.Add(LogCat::General, TrF("log_emergency_retry", {{"why", Tr(ActResultName(r))}}));
+        ctx.report.detail = Tr("detail_emergency_retry");
+    } else {
+        m_exitTries = 0;
+        out.stopBot = true;
+        out.stopReason = deferred ? Tr("stop_emergency_not_sent")
+                                  : TrF("stop_emergency_refused", {{"why", Tr(ActResultName(r))}});
+    }
+    return true;
 }
 
 void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
@@ -171,11 +221,15 @@ void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
 
     // 1. Gates.
     const bool botPanel = m_exclusive == &m_stash && m_stash.OwnsPanel();
-    if (ForeignPanelVisible(w.inv) && !botPanel) {
-        if (m_foreignPanelSinceMs == 0) m_foreignPanelSinceMs = ctx.now;
-    } else {
-        m_foreignPanelSinceMs = 0;
-    }
+    PanelWatchInput pi;
+    pi.now = ctx.now;
+    pi.escapeMenu = w.gate.escapeMenu;
+    pi.botOwnsPanel = botPanel;
+    pi.selfDead = w.self.dead || (m_death.Pending() && !w.self.valid);
+    pi.lastUserActivityMs = in.lastUserActivityMs;
+    m_panels.Observe(w.inv, pi);
+    const std::vector<PanelGrid> notPanels = m_panels.TakeNewlyIgnored();
+    if (!notPanels.empty()) ctx.log.Add(LogCat::Gate, TrF("log_gate_not_a_panel", {{"grids", PanelGridNames(notPanels, true)}}));
     GateInputs gi;
     gi.now = ctx.now;
     gi.running = in.running || debugWalking;
@@ -184,7 +238,9 @@ void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
     gi.overrideReleasedMs = in.overrideReleasedMs;
     gi.lastUserActivityMs = in.lastUserActivityMs;
     gi.botOwnsPanel = botPanel;
-    gi.foreignPanelSinceMs = m_foreignPanelSinceMs;
+    gi.selfDead = w.self.dead;
+    gi.panelsIgnored = !m_panels.Foreign();
+    gi.foreignPanelSinceMs = m_panels.SinceMs();
     gi.startedMs = in.running ? ctx.mem.startedMs : 0;
     GateParams gp;
     const SafetySettings& sf = ctx.s.global.safety;
@@ -200,6 +256,9 @@ void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
         out.stopBot = true;
         out.stopReason = Tr(GateReasonText(g.reason));
     }
+    // Emergency exit: no panel on screen may stand in its way.
+    const bool panelHold = g.reason == GateReason::PanelUnknown || g.reason == GateReason::ForeignPanel;
+    if ((g.reason == GateReason::None || panelHold) && EmergencyExit(ctx, in, out)) return;
     if (g.reason != GateReason::None) {
         Hold(ctx, g.reason, g.closePanel);
         return;
@@ -207,43 +266,14 @@ void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
     if (m_gate != GateReason::None) ctx.log.Add(LogCat::Gate, Tr("log_gate_resumed"));
     m_gate = GateReason::None;
 
-    // Emergency exit: HP below the threshold in a map -> /exit once, then stop.
-    // The command can wait behind the action gate (a cast or click just went
-    // out): hold still and retry for a few ticks; the stop reason says whether
-    // /exit was sent.
-    if (in.running && sf.emergencyExit && w.gate.isMap && w.self.valid && !w.self.dead && w.self.hpMax > 0 &&
-        w.self.hpPct < static_cast<float>(sf.emergencyExitHpPct)) {
-        if (m_exitTries == 0)
-            ctx.log.Add(LogCat::General, TrF("log_emergency_exit", {{"life", Num("%.0f", w.self.hpPct)},
-                                                                     {"threshold", Num("%d", sf.emergencyExitHpPct)}}));
-        AbortExclusive(ctx);
-        ctx.mover.Stop(ctx.act);
-        ctx.act.ReleaseAll();
-        ctx.stuck.NoteIdle(ctx.w, ctx.now);
-        const ActResult r = ctx.act.TypeChatCommand("/exit");
-        const bool deferred = r == ActResult::NotReady || r == ActResult::CursorBusy;
-        if (r == ActResult::Ok) {
-            m_exitTries = 0;
-            out.stopBot = true;
-            out.stopReason = Tr("stop_emergency_exit");
-        } else if (deferred && ++m_exitTries < kEmergencyExitTries) {
-            ctx.log.Add(LogCat::General, TrF("log_emergency_retry", {{"why", Tr(ActResultName(r))}}));
-            ctx.report.detail = Tr("detail_emergency_retry");
-        } else {
-            m_exitTries = 0;
-            out.stopBot = true;
-            out.stopReason = deferred ? Tr("stop_emergency_not_sent")
-                                      : TrF("stop_emergency_refused", {{"why", Tr(ActResultName(r))}});
-        }
-        return;
-    }
-    m_exitTries = 0;
-
     // 2. Death.
     if (m_exclusive != &m_death && m_death.WantsToStart(ctx)) {
         StartExclusive(ctx, &m_death);
         m_death.Start(ctx);
     }
+    // Alive again, whoever respawned the character: transitions it had followed him through may lie ahead once more.
+    if (m_wasDead && !m_death.Pending()) m_travel.OnRevived(ctx);
+    m_wasDead = m_death.Pending();
     if (m_exclusive != &m_death && w.self.dead) {
         // With auto-respawn on, the death task starts once death is confirmed
         // (deadConfirmMs): until then this is just "dead", not a manual job.
@@ -336,7 +366,7 @@ void Brain::FillView(BotView& v, const BotContext& ctx) const {
     if (!v.gateReason.empty()) v.mode = v.gateReason;
     else if (m_exclusive) v.mode = m_exclusive->Name();
     else v.mode = FollowTask::ModeName(m_follow.CurrentMode());
-    v.lastError = ctx.mem.lastError;
+    v.lastError = ctx.now - ctx.mem.lastErrorMs < kErrorShownMs ? ctx.mem.lastError : LocText{};
 
     v.attached = w.gate.attached;
     v.inGame = w.gate.inGame;

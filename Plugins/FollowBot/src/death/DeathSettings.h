@@ -7,15 +7,13 @@
 namespace fb {
 
 struct DeathSettings {
-    bool autoRespawn = true;          // click a respawn button on the death screen
-    bool preferCheckpoint = true;     // the checkpoint buttons before the generic respawn button
-    bool allowGenericRespawn = true;  // the generic "respawn_button" may be pressed (its meaning depends on
-                                      // the game state: town / hideout respawn, ...)
+    bool autoRespawn = true;          // click the respawn button on the death screen
+    bool respawnElsewhere = true;     // also when it leads to town or the hideout (leaves the area)
     int  deadConfirmMs = 300;         // HP 0 (with max HP > 0) this long = dead
     int  respawnDelayMs = 2500;       // wait before the first click
     int  respawnJitterMs = 800;       // + uniform 0..jitter
     int  retryIntervalMs = 2000;
-    int  maxRetries = 5;              // death-screen lookups / clicks before "respawn manually"
+    int  maxRetries = 5;              // tries this fast; then one every kSlowRetryMs
     int  maxDeathsPerMap = 3;         // stop the bot at this many deaths in one map (0 = unlimited)
     int  maxDeathsPerSession = 0;     // stop the bot at this many deaths since Start (0 = unlimited)
 };
@@ -33,8 +31,7 @@ inline void Clamp(DeathSettings& s) {
 inline void ToJson(json::Json& j, const DeathSettings& s) {
     j = json::Json::object();
     j["auto_respawn"] = s.autoRespawn;
-    j["prefer_checkpoint"] = s.preferCheckpoint;
-    j["allow_generic_respawn"] = s.allowGenericRespawn;
+    j["allow_generic_respawn"] = s.respawnElsewhere;   // the key of 1.0.0: off stays the safe choice
     j["dead_confirm_ms"] = s.deadConfirmMs;
     j["respawn_delay_ms"] = s.respawnDelayMs;
     j["respawn_jitter_ms"] = s.respawnJitterMs;
@@ -47,8 +44,7 @@ inline void ToJson(json::Json& j, const DeathSettings& s) {
 inline void FromJson(const json::Json& j, DeathSettings& s) {
     using json::Read;
     Read(j, "auto_respawn", s.autoRespawn);
-    Read(j, "prefer_checkpoint", s.preferCheckpoint);
-    Read(j, "allow_generic_respawn", s.allowGenericRespawn);
+    Read(j, "allow_generic_respawn", s.respawnElsewhere);
     Read(j, "dead_confirm_ms", s.deadConfirmMs);
     Read(j, "respawn_delay_ms", s.respawnDelayMs);
     Read(j, "respawn_jitter_ms", s.respawnJitterMs);

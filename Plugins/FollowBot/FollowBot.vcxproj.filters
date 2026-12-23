@@ -72,6 +72,9 @@
     <ClCompile Include="src\brain\Gates.cpp">
       <Filter>src\brain</Filter>
     </ClCompile>
+    <ClCompile Include="src\brain\PanelWatch.cpp">
+      <Filter>src\brain</Filter>
+    </ClCompile>
     <ClCompile Include="src\combat\SkillEngine.cpp">
       <Filter>src\combat</Filter>
     </ClCompile>
@@ -203,6 +206,9 @@
     <ClInclude Include="src\death\DeathLogic.h">
       <Filter>src\death</Filter>
     </ClInclude>
+    <ClInclude Include="src\death\RespawnTexts.h">
+      <Filter>src\death</Filter>
+    </ClInclude>
     <ClInclude Include="src\loot\LootHost.h">
       <Filter>src\loot</Filter>
     </ClInclude>
@@ -231,6 +237,9 @@
       <Filter>src\brain</Filter>
     </ClInclude>
     <ClInclude Include="src\brain\Gates.h">
+      <Filter>src\brain</Filter>
+    </ClInclude>
+    <ClInclude Include="src\brain\PanelWatch.h">
       <Filter>src\brain</Filter>
     </ClInclude>
     <ClInclude Include="src\brain\Task.h">
@@ -296,7 +305,13 @@
     <ClInclude Include="src\input\HumanMouse.h">
       <Filter>src\input</Filter>
     </ClInclude>
+    <ClInclude Include="src\input\HotkeyPoll.h">
+      <Filter>src\input</Filter>
+    </ClInclude>
     <ClInclude Include="src\input\InputHook.h">
+      <Filter>src\input</Filter>
+    </ClInclude>
+    <ClInclude Include="src\input\MouseMoveFilter.h">
       <Filter>src\input</Filter>
     </ClInclude>
     <ClInclude Include="src\input\Win32Input.h">
@@ -356,16 +371,25 @@
     <ClInclude Include="src\ui\Tabs.h">
       <Filter>src\ui</Filter>
     </ClInclude>
+    <ClInclude Include="src\world\HiddenMonsters.h">
+      <Filter>src\world</Filter>
+    </ClInclude>
     <ClInclude Include="src\world\Interactables.h">
       <Filter>src\world</Filter>
     </ClInclude>
     <ClInclude Include="src\world\InventoryModel.h">
       <Filter>src\world</Filter>
     </ClInclude>
+    <ClInclude Include="src\world\InventoryScan.h">
+      <Filter>src\world</Filter>
+    </ClInclude>
     <ClInclude Include="src\world\LeaderTracker.h">
       <Filter>src\world</Filter>
     </ClInclude>
     <ClInclude Include="src\world\Projection.h">
+      <Filter>src\world</Filter>
+    </ClInclude>
+    <ClInclude Include="src\world\StashSearch.h">
       <Filter>src\world</Filter>
     </ClInclude>
     <ClInclude Include="src\world\World.h">

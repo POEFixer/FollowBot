@@ -9,24 +9,40 @@ namespace {
 
 enum class Match : uint8_t { Prefix, Exact };
 
+// What a portal rule knows beyond the kind.
+enum class PortalIs : uint8_t {
+    Plain = 0,   // no portal kind to read
+    Multiplex,   // a MultiplexPortal: its state machine holds the portal kind
+    Skin         // the same, in a folder that also holds helpers: only with the portal's components
+};
+
 struct Rule {
     const char*  pattern;
     Match        match;
     InteractKind kind;
+    PortalIs     portal = PortalIs::Plain;
 };
 
 // THE classification table (game files: metadata/miscellaneousobjects/*.ot,
-// 2026-10-20 unpack). First match wins; order matters where prefixes overlap.
-// AreaTransition* objects whose name contains "_ArenaPortal" are boss arena
-// entrances (handled in ClassifyInteractable).
+// 2026-10-20 unpack; portal skins: microtransactionportalvariations, 2026-12-17).
+// First match wins; order matters where prefixes overlap. AreaTransition* objects
+// whose name contains "_ArenaPortal" are boss arena entrances (handled in
+// ClassifyInteractable); most arena entrances are plain AreaTransition objects.
 constexpr Rule kRules[] = {
     {"Metadata/MiscellaneousObjects/AreaTransition", Match::Prefix, InteractKind::AreaTransition},
-    {"Metadata/MiscellaneousObjects/MultiplexPortal", Match::Prefix, InteractKind::Portal},
+    {"Metadata/MiscellaneousObjects/MultiplexPortal", Match::Prefix, InteractKind::Portal, PortalIs::Multiplex},
+    {"Metadata/MiscellaneousObjects/Portals/", Match::Prefix, InteractKind::Portal, PortalIs::Skin},
+    {"Metadata/Effects/Microtransactions/Town_Portals/", Match::Prefix, InteractKind::Portal, PortalIs::Skin},
+    {"Metadata/Terrain/Hideouts/Divine/Tiles/DivineMapDevice/BuiltInMapDevicePortal", Match::Exact, InteractKind::Portal,
+     PortalIs::Skin},
     {"Metadata/MiscellaneousObjects/PlayerPortal", Match::Prefix, InteractKind::Portal},
     {"Metadata/MiscellaneousObjects/MapPortal", Match::Prefix, InteractKind::Portal},
     {"Metadata/MiscellaneousObjects/ReturnToLastTownPortal", Match::Prefix, InteractKind::Portal},
     {"Metadata/MiscellaneousObjects/Hideout/TeleportPortal", Match::Prefix, InteractKind::Portal},
     {"Metadata/MiscellaneousObjects/PortalTransition", Match::Prefix, InteractKind::Portal},
+    // Trial of the Sekhemas: the end of a floor; Trial of Chaos: "continue".
+    {"Metadata/Terrain/Gallows/Leagues/Sanctum/Objects/FloorEndPortal", Match::Exact, InteractKind::Portal},
+    {"Metadata/Terrain/Gallows/Act3/3_10/Objects/ContinuePortal", Match::Exact, InteractKind::Portal},
     {"Metadata/MiscellaneousObjects/Checkpoint", Match::Prefix, InteractKind::Checkpoint},
     {"Metadata/MiscellaneousObjects/Waypoints/", Match::Prefix, InteractKind::Waypoint},
     {"Metadata/MiscellaneousObjects/Waypoint", Match::Exact, InteractKind::Waypoint},
@@ -35,6 +51,10 @@ constexpr Rule kRules[] = {
 };
 
 constexpr std::string_view kArenaMarker = "_ArenaPortal";
+
+bool Matches(const Rule& r, std::string_view path) {
+    return r.match == Match::Exact ? path == r.pattern : StartsWith(path, r.pattern);
+}
 
 }  // namespace
 
@@ -55,8 +75,7 @@ int StashPathRank(std::string_view path, bool guild) {
 InteractKind ClassifyInteractable(std::string_view rawPath, const EntityTraits& traits) {
     const std::string_view path = StripAtSuffix(rawPath);
     for (const Rule& r : kRules) {
-        const bool hit = r.match == Match::Exact ? path == r.pattern : StartsWith(path, r.pattern);
-        if (!hit) continue;
+        if (!Matches(r, path) || (r.portal == PortalIs::Skin && !traits.hasPortalParts)) continue;
         if (r.kind == InteractKind::AreaTransition && path.find(kArenaMarker) != std::string_view::npos)
             return InteractKind::BossArena;
         return r.kind;
@@ -69,6 +88,13 @@ InteractKind ClassifyInteractable(std::string_view rawPath, const EntityTraits& 
                                                                    : InteractKind::AreaTransition;
     }
     return InteractKind::Other;
+}
+
+bool HasPortalKind(std::string_view rawPath) {
+    const std::string_view path = StripAtSuffix(rawPath);
+    for (const Rule& r : kRules)
+        if (Matches(r, path)) return r.portal != PortalIs::Plain;
+    return false;
 }
 
 void InteractableMemory::Clear() {

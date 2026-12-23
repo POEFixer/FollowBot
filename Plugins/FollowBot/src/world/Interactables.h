@@ -20,11 +20,17 @@ struct EntityTraits {
     bool isAreaTransitionType = false;  // EntityType::AreaTransition (has the AreaTransition component)
     bool hasTriggerableBlockage = false;
     bool blockageClosed = false;        // TriggerableBlockage.IsClosed (valid only with the component)
+    bool hasPortalParts = false;        // Targetable, StateMachine and Transitionable: every MultiplexPortal has them
 };
 
 // InteractKind for a path; Other when nothing matches (not an interactable the
 // bot uses). Doors are decided by the blockage component, not the path.
 InteractKind ClassifyInteractable(std::string_view path, const EntityTraits& traits);
+
+// Whether a Portal of this path is a MultiplexPortal (portal skins included): only
+// those keep the portal kind in their state machine. In another portal's machine
+// the same state is something else (players nearby, open or closed).
+bool HasPortalKind(std::string_view path);
 
 // Own / guild stash by path (copy of core/StashPathMatch.h rules):
 // 2 = the unskinned object of that domain, 1 = another stash of the domain

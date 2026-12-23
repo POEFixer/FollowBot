@@ -154,6 +154,7 @@ struct GameGate {
     bool     inGame = false;          // game state InGame
     bool     loading = false;         // area loading / loading screen
     bool     escapeMenu = false;      // the game's Escape menu (paused)
+    bool     skillTreeOpen = false;   // the passive skill tree is on screen
     bool     foregroundExact = false; // GetForegroundWindow() == the game window (not the overlay)
     bool     menuVisible = false;     // POEFixer's own menu
     int      gameState = 0;           // PluginSDK::GameState value
@@ -203,6 +204,29 @@ struct VanishInfo {
     Vec2       lastGrid;             // his last known position
 };
 
+// The two ends of a transition inside one area (stairs, a lift, an arena
+// entrance) stand 24 cells apart or more in the game data; a character walks far
+// less than this from one tick to the next.
+inline constexpr float    kJumpCells = 16.f;
+inline constexpr uint64_t kJumpGapMs = 1500;   // after a longer gap a walk explains the distance
+
+// A position jumped between two sightings of it.
+inline bool PositionJumped(const Vec2& before, const Vec2& after, uint64_t gapMs) {
+    return gapMs <= kJumpGapMs && Dist(before, after) >= kJumpCells;
+}
+
+inline constexpr size_t kMaxLeaderJumps = 4;
+
+// The leader's position jumped inside this area from next to a transition. That
+// alone does not prove he took it (a blink skill jumps too): TravelTask decides.
+struct LeaderJump {
+    uint64_t     atMs = 0;
+    uint32_t     interactableId = 0;   // the transition he stood next to
+    InteractKind interactKind = InteractKind::Other;
+    Vec2         interactGrid;
+    Vec2         from;                 // where he stood
+};
+
 struct LeaderState {
     bool       configured = false;   // a name is set (or auto-pick is on)
     bool       visible = false;      // in this tick's entity list
@@ -222,6 +246,7 @@ struct LeaderState {
     Vec2       actionDest;
     bool       hasActionDest = false;
     VanishInfo vanish;
+    std::vector<LeaderJump> jumps;   // in this area, oldest first (at most kMaxLeaderJumps)
 };
 
 struct Monster {
@@ -235,6 +260,7 @@ struct Monster {
     float     modelHeight = 0.f;
     std::string path;                // metadata path, UTF-8
     bool      targetable = true;     // unknown = true; Targeting reads Targetable for candidates
+    bool      hidden = false;        // still lies in wait and cannot be damaged (HiddenMonsters.h): no enemy yet
 };
 
 struct GroundItem {
@@ -250,8 +276,8 @@ struct Interactable {
     uint32_t     id = 0;
     uintptr_t    address = 0, targetableAddr = 0, stateMachineAddr = 0, transitionableAddr = 0;
     InteractKind kind = InteractKind::Other;
-    int          portalType = -1;     // MultiplexPortal "portal" state (1 Player, 2 Town, 3 Map Device,
-                                      // 4 Map Return, ...), -1 unknown
+    int          portalType = -1;     // MultiplexPortal "portal" state (travel::PortalKind: 1 Player, 2 Town,
+                                      // 3 Map Device, 4 Map Return, ...), -1 unknown or not one (HasPortalKind)
     int          transitionState = -1;
     Vec2         grid;
     Vec3         world;
@@ -289,17 +315,32 @@ inline constexpr int kBackpackCols = 12;
 inline constexpr int kBackpackRows = 5;
 inline constexpr int kBackpackCells = kBackpackCols * kBackpackRows;
 
+// A panel on screen: an item grid of panel size (>= 40 cells) the host lists as on
+// screen, or a window of the game known by its name (no grid: id and cells 0).
+struct PanelGrid {
+    int         id = 0;               // host inventory id
+    std::string name;                 // host inventory name ("MainInventory1", ...) or window name
+    int         cols = 0, rows = 0;
+    float       x = 0.f, y = 0.f, cell = 0.f;
+
+    // The same inventory drawn at the same place (a pixel of rounding allowed).
+    bool SamePlace(const PanelGrid& o) const {
+        auto near1 = [](float a, float b) { return a - b < 1.5f && b - a < 1.5f; };
+        return id == o.id && name == o.name && near1(x, o.x) && near1(y, o.y) && near1(cell, o.cell);
+    }
+};
+
 struct InventoryState {
     bool     valid = false;           // the backpack was read in this area
-    uint64_t stamp = 0;               // host scan stamp of the backpack read
+    uint64_t itemsStamp = 0;          // when the scan that read the backpack began (it may be older than the listing)
+    uint64_t stamp = 0;               // when the panel listing's scan was requested
     uint64_t readMs = 0;              // when the listing was read
     bool     listingFresh = false;    // the panel listing is recent enough to trust
     int      usedCells = 0, freeCells = kBackpackCells;
     std::array<uint8_t, kBackpackCells> occupied{};  // y*12+x, 1 = taken
     std::vector<BagItem> items;
-    bool     cursorKnown = false;
-    bool     cursorHasItem = false;
-    bool     anyPanelOpen = false;    // any item grid (>= 40 cells) on screen
+    bool     anyPanelOpen = false;    // a panel is on screen
+    std::vector<PanelGrid> openGrids; // which (empty = none)
     bool     backpackOpen = false;
     bool     stashOpen = false;       // a non-player storage grid on screen
     bool     guildOpen = false;       // the guild stash grid (id 10002) on screen
@@ -398,11 +439,11 @@ struct World {
         return nullptr;
     }
 
-    // Hostile monsters within `radius` cells of `from`.
+    // Hostile monsters within `radius` cells of `from` (hidden ones left out).
     int CountMonstersNear(const Vec2& from, float radius) const {
         int n = 0;
         for (const auto& m : monsters)
-            if (Dist(m.grid, from) <= radius) ++n;
+            if (!m.hidden && Dist(m.grid, from) <= radius) ++n;
         return n;
     }
 };

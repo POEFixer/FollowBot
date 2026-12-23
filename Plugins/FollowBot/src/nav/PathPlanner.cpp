@@ -136,6 +136,14 @@ PlanStatus PathPlanner::Update(const Vec2& player, const Vec2& goal, uint64_t no
 
     AStarResult r = FindPath(*m_grid, &m_overlay, player, goal, m_params.astar);
     ++m_searches;
+    if ((!r.found || r.path.empty()) && m_overlay.DropBlocks()) {
+        // A temporary block only guesses what the character snagged on. In a narrow
+        // passage it closes the only way: drop it and search again, so the walk goes
+        // on and the stuck recovery takes its next step (a door, for one).
+        m_state.overlayGeneration = m_overlay.Generation();
+        r = FindPath(*m_grid, &m_overlay, player, goal, m_params.astar);
+        ++m_searches;
+    }
     m_lastIterations = r.iterations;
     if (r.found && !r.path.empty()) {
         m_state.hasPath = true;

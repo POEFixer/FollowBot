@@ -6,10 +6,11 @@
 //    rule whose conditions all hold and whose own minIntervalMs elapsed fires,
 //    provided `current` allows its cast class (ClassOf) and the global cast gate
 //    (globalCastGateMs + the actuator's action gate) is open. Conditions: combat
-//    state (a hostile within combatRadius and within leashRadius of the leader),
-//    combat mode (Passive: no Attack rules; Assist: targets inside the leash;
-//    Aggressive: any within combatRadius), Attack rules suppressed while the
-//    leader is farther than maxCombatLeaderDistance, enemies / rarity / radius,
+//    state (a hostile within combatRadius and within leashRadius of the leader;
+//    Aggressive: no leash), combat mode (Passive: no Attack rules; Assist: targets
+//    inside the leash; Aggressive: any within combatRadius), Attack rules
+//    suppressed while the leader is farther than maxCombatLeaderDistance,
+//    enemies / rarity / radius,
 //    vitals (self HP / ES / mana, leader HP), buffs (missing / present + stacks,
 //    leader buff missing), skill readiness (skillName found in w.skills and
 //    CanBeUsed), moving / stationary, leader distance window. Flask rules: the

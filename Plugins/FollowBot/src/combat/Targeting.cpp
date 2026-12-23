@@ -152,7 +152,7 @@ TargetPick SelectTarget(const std::vector<Monster>& monsters, const TargetQuery&
     Best best;
     for (size_t i = 0; i < monsters.size(); ++i) {
         const Monster& m = monsters[i];
-        if (!m.targetable) { ++pick.rejects.untargetable; continue; }
+        if (!m.targetable || m.hidden) { ++pick.rejects.untargetable; continue; }
         if (IsBlacklistedPath(m.path, q.blacklist)) { ++pick.rejects.blacklisted; continue; }
         const float d2 = Dist2(m.grid, q.self);
         if (d2 > max2) { ++pick.rejects.tooFar; continue; }
@@ -161,7 +161,8 @@ TargetPick SelectTarget(const std::vector<Monster>& monsters, const TargetQuery&
         if (useMask && !(*q.eligible)[i]) { ++pick.rejects.notEligible; continue; }
         ++pick.candidates;
         const float d = std::sqrt(d2);
-        const int cluster = q.mode == TargetMode::DensestCluster ? CountMonstersNear(monsters, m.grid, q.clusterRadius) : 0;
+        const int cluster =
+            q.mode == TargetMode::DensestCluster ? CountMonstersNear(monsters, m.grid, q.clusterRadius, 0, q.counted) : 0;
         if (!Beats(q.mode, best, d, m.rarity, m.hpPct, cluster)) continue;
         // Line of sight only for a candidate that would become the best.
         if (q.requireLos && los && !los(q.self, m.grid)) { ++pick.rejects.noLos; continue; }
@@ -176,8 +177,9 @@ TargetPick SelectTarget(const std::vector<Monster>& monsters, const TargetQuery&
     pick.found = true;
     pick.index = best.index;
     pick.grid = monsters[best.index].grid;
-    pick.clusterCount = q.mode == TargetMode::DensestCluster ? best.cluster
-                                                             : CountMonstersNear(monsters, pick.grid, q.clusterRadius);
+    pick.clusterCount = q.mode == TargetMode::DensestCluster
+                            ? best.cluster
+                            : CountMonstersNear(monsters, pick.grid, q.clusterRadius, 0, q.counted);
     return pick;
 }
 
@@ -295,7 +297,7 @@ void ClassifyMonsters(const std::vector<Monster>& monsters, const ProjectionData
     for (size_t i = 0; i < n; ++i) {
         const Monster& m = monsters[i];
         MonsterView v;
-        bool ok = m.targetable && !IsBlacklistedPath(m.path, blacklist);
+        bool ok = m.targetable && !m.hidden && !IsBlacklistedPath(m.path, blacklist);
         if (ok && skipUntargetable && haveState && (*targetableState)[i] == 0) ok = false;
         v.usable = ok;
         if (ok) {
@@ -327,6 +329,11 @@ CombatState ComputeCombat(const std::vector<Monster>& monsters, const std::vecto
     }
     st.inCombat = st.hostiles > 0;
     return st;
+}
+
+CombatState ComputeCombat(const std::vector<Monster>& monsters, const std::vector<uint8_t>& usable, const CombatFacts& f) {
+    const bool leash = f.leaderVisible && f.mode != CombatMode::Aggressive;
+    return ComputeCombat(monsters, usable, f.self, leash, f.leader, f.combatRadius, f.leashRadius);
 }
 
 bool PointAlongPath(const std::vector<Vec2>& path, const Vec2& from, float cells, Vec2& out) {
@@ -636,6 +643,7 @@ bool ResolveTarget(const SkillRule& r, const CombatFacts& f, const TargetContext
             q.restrictToLeash = f.mode == CombatMode::Assist;
             q.leashRadius = f.leashRadius;
             q.eligible = t.aimable;
+            q.counted = t.usable;
             const TargetPick pick = SelectTarget(*t.monsters, q, t.los);
             if (!pick.found) {
                 DescribeRejects(pick, why);
@@ -752,6 +760,12 @@ bool EvaluateRule(const SkillRule& r, const CombatFacts& f, const TargetContext&
     target = RuleTarget{};
     if (!r.enabled) {
         why.Set(Tr("skill_why_off"));
+        return false;
+    }
+    // The game has no key for a charm and uses it by itself: pressing this rule's
+    // key would do something else.
+    if (r.kind == RuleKind::Flask && IsCharmSlot(r.flaskSlot)) {
+        why.Set(Tr("skill_why_charm"));
         return false;
     }
     if (!CheckKey(r, f, why)) return false;

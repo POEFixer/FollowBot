@@ -40,6 +40,8 @@ struct GateInputs {
     uint64_t overrideReleasedMs = 0;   // 0 = never held
     uint64_t lastUserActivityMs = 0;   // 0 = none
     bool     botOwnsPanel = false;     // a stash task runs (it opened the panel)
+    bool     selfDead = false;         // the character is dead: no panel holds the respawn
+    bool     panelsIgnored = false;    // every grid listed on screen proved not to be a panel (PanelWatch)
     uint64_t foreignPanelSinceMs = 0;  // tracked by the brain; 0 = none
     uint64_t startedMs = 0;
 };
@@ -60,8 +62,5 @@ struct GateResult {
 };
 
 GateResult EvaluateGates(const GameGate& g, const InventoryState& inv, const GateInputs& in, const GateParams& p);
-
-// Panel visible that is not the bot's: from a fresh listing only.
-inline bool ForeignPanelVisible(const InventoryState& inv) { return inv.listingFresh && inv.anyPanelOpen; }
 
 }  // namespace fb

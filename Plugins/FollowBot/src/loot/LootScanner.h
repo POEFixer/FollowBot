@@ -105,6 +105,10 @@ public:
     int UnresolvedCount() const { return m_unresolved; }
     // Free backpack cells of the last pass, including picks not read back yet.
     int FreeCells() const { return m_freeCells; }
+    // The last pass had a read backpack (else FreeCells is a guess: all of them).
+    bool FreeCellsKnown() const { return m_freeCellsKnown; }
+    // A pickup is counted on top of the last read, which may already hold it.
+    bool PickupsPending() const { return !m_pending.empty(); }
     uint64_t Passes() const { return m_passes; }
     int PriceLookups() const { return m_priceLookups; }   // host lookups since the last Clear
     int Resolves() const { return m_resolves; }           // host resolutions since the last Clear
@@ -164,6 +168,7 @@ private:
     std::vector<PendingPickup> m_pending;
     int      m_unresolved = 0;
     int      m_freeCells = kBackpackCells;
+    bool     m_freeCellsKnown = false;
     uint64_t m_passes = 0;
     int      m_priceLookups = 0;
     int      m_resolves = 0;

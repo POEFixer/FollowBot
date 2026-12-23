@@ -41,7 +41,7 @@ struct StashPlanGroupDiag {
 // Host stash-object list status (EnumerateStashObjects).
 enum : int {
     kStashObjUnsupported = -3,        // host older than 365
-    kStashObjNotRequested = -2,       // the scan flag is off (stopped, or not in town / hideout)
+    kStashObjNotRequested = -2,       // not asked for in this area (stopped, or not in town / hideout)
     kStashObjNotReady = -1,           // requested; the host has not built the list yet
 };
 

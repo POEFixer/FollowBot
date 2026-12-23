@@ -4,6 +4,7 @@
 #include "../common/BotLog.h"
 #include "../input/Actuator.h"
 #include "../move/Mover.h"
+#include "../travel/TravelLogic.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -19,10 +20,14 @@ constexpr uint64_t kArrivalSettleMs = 2000;    // wait this long for a valid own
 constexpr int      kPressRetryMs = 3000;       // keep retrying a refused key press this long
 constexpr int      kApproachTimeoutMs = 15000;
 
-// MultiplexPortal "portal" state: 0 not set yet, -1 unread (unknown).
-bool UnknownType(int t) { return t <= 0; }
-bool LeaveType(int t) { return UnknownType(t) || t == 1 || t == 2; }            // Player, Town
-bool ReturnType(int t) { return UnknownType(t) || t == 1 || t == 2 || t == 4; } // + Map Return
+// Portal kinds, read live (PoE2 1.0): our own portal opened in a map is a Map Return portal;
+// behind it, in the hideout, stand only the map device's portals, and each leads back into
+// the map. In a map a new Map Device portal is never ours. 0 not set yet, -1 unread.
+bool UnknownType(int t) { return t <= travel::kPortalUninitialised; }
+bool LeaveType(int t) {
+    return UnknownType(t) || t == travel::kPortalPlayer || t == travel::kPortalTown || t == travel::kPortalMapReturn;
+}
+bool ReturnType(int t) { return LeaveType(t) || t == travel::kPortalMapDevice; }
 
 WorldClickParams ClickParams(const BotContext& ctx) {
     const TravelSettings& t = ctx.p.travel;

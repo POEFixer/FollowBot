@@ -2,9 +2,11 @@
 // transition or portal (design §5.7): which vanish to follow, which object to
 // click (re-resolved by id, else another usable one of the same kind near his
 // last position), which portal kinds are plausible, when a remembered object
-// is gone, the aim variation per attempt. No SDK: tests/test_travel.cpp.
+// is gone, whether a place can be walked to, the aim variation per attempt. No
+// SDK: tests/test_travel.cpp.
 #pragma once
 
+#include "../nav/AStar.h"
 #include "../world/World.h"
 #include "TravelSettings.h"
 
@@ -17,8 +19,10 @@ namespace fb::travel {
 // MultiplexPortal shared state "portal" (metadata/miscellaneousobjects/
 // multiplexportal.ot, 2026-10-20 unpack): 0 uninitialised, 1 Player, 2 Town,
 // 3 Map Device, 4 Map Return, 5 Camp Teleport, 6 Return To Parent Area,
-// 7 Return To Child Area. The WorldBuilder reads it as StateMachine value 1
-// (define order, INFERRED) and publishes -1 when it cannot.
+// 7 Return To Child Area. Seen live: 3 on every map device portal, 4 on a
+// player's own portal inside a map; 5 is, by its label ("Portal to <area> -
+// <owner>"), the town side of a player's portal. The WorldBuilder reads it from
+// StateMachine value 0 and publishes -1 when it cannot.
 enum PortalKind : int {
     kPortalUnknown = -1,
     kPortalUninitialised = 0,
@@ -30,6 +34,13 @@ enum PortalKind : int {
     kPortalToParentArea = 6,
     kPortalToChildArea = 7,
 };
+
+// The kind in StateMachine value 0: its low 32 bits (the high half of the slot holds
+// something else). -1 for a value that is no kind (a wrong read).
+inline int DecodePortalKind(uint64_t state0) {
+    const int32_t kind = static_cast<int32_t>(static_cast<uint32_t>(state0));
+    return kind >= 0 && kind < 32 ? kind : kPortalUnknown;
+}
 
 // The portal kind's key (lang/en.json).
 inline const char* PortalKindName(int v) {
@@ -48,16 +59,16 @@ inline const char* PortalKindName(int v) {
 }
 
 enum class PortalVerdict : uint8_t {
-    Follow = 0,      // player / town / map device / map return, or unknown (unreadable)
-    OtherKindOff,    // camp teleport / parent / child area portal while that option is off
+    Follow = 0,      // player / town / map device / map return / camp, or unknown (unreadable)
+    OtherKindOff,    // parent / child area portal while that option is off
     NotSetUp,        // kind 0: the portal is not initialised
     Implausible      // a value outside the known kinds (wrong read)
 };
 
 inline PortalVerdict ClassifyPortalKind(int portalType, bool allowOtherKinds) {
     if (portalType == kPortalUnknown) return PortalVerdict::Follow;
-    if (portalType >= kPortalPlayer && portalType <= kPortalMapReturn) return PortalVerdict::Follow;
-    if (portalType >= kPortalCampTeleport && portalType <= kPortalToChildArea)
+    if (portalType >= kPortalPlayer && portalType <= kPortalCampTeleport) return PortalVerdict::Follow;
+    if (portalType == kPortalToParentArea || portalType == kPortalToChildArea)
         return allowOtherKinds ? PortalVerdict::Follow : PortalVerdict::OtherKindOff;
     if (portalType == kPortalUninitialised) return PortalVerdict::NotSetUp;
     return PortalVerdict::Implausible;
@@ -73,11 +84,13 @@ inline InteractKind TargetKindFor(VanishKind k) {
     }
 }
 
-// Whether the settings allow following this kind of vanish through.
+// Whether the settings allow following this kind of vanish through. Boss arenas
+// share the transitions' switch: most arena entrances are ordinary transition
+// objects, nothing the bot reads tells them apart.
 inline bool KindEnabled(VanishKind k, const TravelSettings& s) {
     switch (k) {
-        case VanishKind::Transition: return s.followTransitions;
-        case VanishKind::BossArena:  return s.enterBossArenas;
+        case VanishKind::Transition:
+        case VanishKind::BossArena:  return s.followTransitions;
         case VanishKind::Portal:     return s.followPortals;
         default:                     return false;
     }
@@ -87,8 +100,8 @@ inline bool KindEnabled(VanishKind k, const TravelSettings& s) {
 // key of its Travel tab checkbox.
 inline const char* KindSettingName(VanishKind k) {
     switch (k) {
-        case VanishKind::Transition: return Key("travel_follow_transitions");
-        case VanishKind::BossArena:  return Key("travel_follow_arenas");
+        case VanishKind::Transition:
+        case VanishKind::BossArena:  return Key("travel_follow_transitions");
         case VanishKind::Portal:     return Key("travel_follow_portals");
         default:                     return Key("common_none");
     }
@@ -131,6 +144,31 @@ inline const Interactable* ResolveTarget(const std::vector<Interactable>& list, 
         }
     }
     return best;
+}
+
+// How far from his last position another portal may stand when the one he seemed
+// to use has a refused kind. One that is not set up let nobody through, so it was
+// a portal near it. A parent / child area portal he can have used: only one he can
+// have used just as well (within the vanish radius) is taken instead.
+inline float ReachPastRefused(PortalVerdict refused, const TravelSettings& s) {
+    return refused == PortalVerdict::OtherKindOff ? (std::min)(s.vanishRadius, s.fallbackRadius) : s.fallbackRadius;
+}
+
+enum class Route : uint8_t { Unknown = 0, Yes, No };
+
+// Whether the area's own walkable grid (no temporary blocks) joins two places.
+// Searched from the far end first: the smaller side of a cut (an arena, an upper
+// floor) is exhausted quickly. Unknown when an end is not on walkable ground or
+// both searches hit their limit.
+inline Route RouteOnFoot(const NavGrid& grid, const Vec2& from, const Vec2& to, int snapRadius) {
+    AStarParams p;
+    p.wallPenalty = 0.f;
+    p.snapRadius = snapRadius;
+    p.smooth = false;
+    AStarResult r = FindPath(grid, nullptr, to, from, p);
+    if (r.fail == AStarFail::IterationCap) r = FindPath(grid, nullptr, from, to, p);
+    if (r.found) return Route::Yes;
+    return r.fail == AStarFail::NoPath ? Route::No : Route::Unknown;
 }
 
 // A remembered object (not in this tick's entity list) that has stayed unseen

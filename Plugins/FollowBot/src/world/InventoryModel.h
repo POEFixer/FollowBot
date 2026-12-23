@@ -16,6 +16,7 @@ namespace fb {
 
 inline constexpr int kBackpackInventoryId = 1;      // MainInventory1, 12 x 5
 inline constexpr int kCursorInventoryId = 13;       // Cursor1: the item held on the cursor
+inline constexpr int kFirstHostInventoryId = 10000;   // ids from here on: windows the host finds by themselves
 inline constexpr int kGuildStashInventoryId = 10002;  // the open guild stash tab (host synthetic id)
 
 struct InvListingEntry {
@@ -26,8 +27,26 @@ struct InvListingEntry {
     std::vector<BagItem> items;
 };
 
+// The game's own inventory panel. The backpack grid is inside it, and the stash,
+// a vendor or the map device open it too.
+enum class InventoryPanel : uint8_t { Unknown = 0, Closed, Open };
+
+// What the game itself says is open. The host can list a grid of the player's as on
+// screen that is not (an interface element that is no grid can hold a leftover pointer
+// to that inventory), so such a grid counts only together with a panel that shows it.
+struct GamePanels {
+    InventoryPanel inventory = InventoryPanel::Unknown;
+    bool           skillTree = false;   // the passive tree; shows the jewel sockets without the inventory panel
+    std::vector<std::string> windows;   // other open windows of the game (IsPanelWindowName)
+};
+
+// The control name of a window of the game that takes the mouse, a child of the game UI
+// root: the Atlas / world map, shops, exchanges, editors (read live 2026-12-23).
+bool IsPanelWindowName(const std::string& controlName);
+
 struct PanelState {
-    bool     anyPanelOpen = false;   // any item grid of >= 40 cells on screen
+    bool     anyPanelOpen = false;   // any item grid of >= 40 cells, or a window, on screen
+    std::vector<PanelGrid> open;     // which
     bool     backpackOpen = false;
     bool     stashOpen = false;      // a non-player storage grid on screen
     bool     guildOpen = false;
@@ -37,10 +56,11 @@ struct PanelState {
     GridInfo stash;
 };
 
-// A player-equipment / special inventory name (never "storage").
-bool IsPlayerInventoryName(const std::string& name);
+// Can the inventory be a tab of the own stash? The host names every inventory a character
+// always has (equipment, extra slots, skill sockets, benches); a tab gets only its number.
+bool IsStorageName(const std::string& name);
 
-PanelState DetectPanels(const std::vector<InvListingEntry>& listing);
+PanelState DetectPanels(const std::vector<InvListingEntry>& listing, const GamePanels& panels = {});
 
 using Occupancy = std::array<uint8_t, kBackpackCells>;
 

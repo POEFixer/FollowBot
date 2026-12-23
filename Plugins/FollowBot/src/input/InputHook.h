@@ -9,6 +9,8 @@
 // global); a second Start() fails.
 #pragma once
 
+#include "MouseMoveFilter.h"
+
 #include <Windows.h>
 
 #include <atomic>
@@ -33,8 +35,8 @@ public:
 
     // steady ms (fb::NowMs) of the last user event while the game was in front; 0 = none.
     uint64_t LastActivityMs() const { return m_lastActivityMs.load(); }
-    // Ignore mouse movement below this many pixels between events (jitter of a
-    // resting mouse); clicks, wheel and keys always count.
+    // Ignore mouse movement that stays within this many pixels (jitter of a
+    // resting mouse, MouseMoveFilter.h); clicks, wheel and keys always count.
     void SetMoveThresholdPx(int px) { m_moveThreshold.store(px); }
 
 private:
@@ -51,8 +53,7 @@ private:
     std::atomic<uintptr_t> m_game{0};
     std::atomic<uint64_t> m_lastActivityMs{0};
     std::atomic<int>      m_moveThreshold{3};
-    POINT                 m_lastMove{};   // hook thread only
-    bool                  m_haveMove = false;
+    MouseMoveFilter       m_moves;   // hook thread only
 };
 
 }  // namespace fb

@@ -80,8 +80,10 @@ private:
 };
 
 // --- belt ----------------------------------------------------------------------
-// Flask rules address the belt as 0..1 = flask slots, 2..4 = charm slots 0..2.
+// The belt as 0..1 = flask slots, 2..4 = charm slots 0..2. A rule can only use a
+// flask slot (the game uses charms by itself); one saved for a charm never fires.
 inline constexpr int kBeltSlots = 5;
+inline bool IsCharmSlot(int beltIndex) { return beltIndex >= 2 && beltIndex < kBeltSlots; }
 int BeltIndexOf(const FlaskInfo& f);
 const FlaskInfo* FindBeltSlot(const std::vector<FlaskInfo>& belt, int beltIndex);
 const char* BeltSlotName(int beltIndex);   // a key: "Flask 1" .. "Charm 3", "not checked" for -1
@@ -127,7 +129,7 @@ struct CombatFacts {
     float leaderHpPct = 100.f;
     // Combat.
     bool  inCombat = false;
-    int   hostiles = 0;               // in-combat hostiles (combat radius and leash)
+    int   hostiles = 0;               // in-combat hostiles (ComputeCombat)
     CombatMode mode = CombatMode::Assist;
     float combatRadius = 50.f, leashRadius = 60.f, maxCombatLeaderDistance = 60.f;
     // Read on request (null or stale = not read yet).
@@ -157,7 +159,7 @@ struct CombatFacts {
 };
 
 // Per monster, per tick: usable (targetable per the world and the game, not
-// blacklisted) and its aim point when it lies inside the safe rect.
+// hidden, not blacklisted) and its aim point when it lies inside the safe rect.
 struct MonsterView {
     bool usable = false;
     bool onScreen = false;
@@ -180,6 +182,9 @@ struct CombatState {
 };
 CombatState ComputeCombat(const std::vector<Monster>& monsters, const std::vector<uint8_t>& usable, const Vec2& self,
                           bool leaderVisible, const Vec2& leader, float combatRadius, float leashRadius);
+// The same from the tick's facts. The Aggressive mode fights whatever is within
+// combatRadius of us: no leash.
+CombatState ComputeCombat(const std::vector<Monster>& monsters, const std::vector<uint8_t>& usable, const CombatFacts& f);
 
 // The point `cells` path-length ahead of the point of `path` nearest to `from`
 // (the end when the path is shorter); false for fewer than two points.

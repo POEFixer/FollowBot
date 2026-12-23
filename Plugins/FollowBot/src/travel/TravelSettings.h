@@ -7,10 +7,9 @@
 namespace fb {
 
 struct TravelSettings {
-    bool  followTransitions = true;   // area transitions the leader took
-    bool  followPortals = true;       // portals (town, player, map device, map return) the leader took
-    bool  enterBossArenas = true;     // *_ArenaPortal transitions
-    bool  followOtherPortalKinds = false;  // also camp-teleport / parent-area / sub-area portals (kinds 5-7)
+    bool  followTransitions = true;   // area transitions the leader took, boss arena entrances included
+    bool  followPortals = true;       // portals (town, player, map device, map return, camp) the leader took
+    bool  followOtherPortalKinds = false;  // also parent-area / sub-area portals (kinds 6-7)
     float vanishRadius = 10.f;        // cells: an object this close to his last position explains a vanish
     float outOfRangeCells = 125.f;    // he was this far from us when he vanished: out of range, not travel
     float fallbackRadius = 25.f;      // cells: another object of the same kind this close to his last position
@@ -44,7 +43,6 @@ inline void ToJson(json::Json& j, const TravelSettings& s) {
     j = json::Json::object();
     j["follow_transitions"] = s.followTransitions;
     j["follow_portals"] = s.followPortals;
-    j["enter_boss_arenas"] = s.enterBossArenas;
     j["follow_other_portal_kinds"] = s.followOtherPortalKinds;
     j["vanish_radius"] = s.vanishRadius;
     j["out_of_range_cells"] = s.outOfRangeCells;
@@ -60,11 +58,11 @@ inline void ToJson(json::Json& j, const TravelSettings& s) {
     j["seek_on_failure"] = s.seekOnFailure;
 }
 
+// "enter_boss_arenas" of older files is ignored: follow_transitions covers arenas.
 inline void FromJson(const json::Json& j, TravelSettings& s) {
     using json::Read;
     Read(j, "follow_transitions", s.followTransitions);
     Read(j, "follow_portals", s.followPortals);
-    Read(j, "enter_boss_arenas", s.enterBossArenas);
     Read(j, "follow_other_portal_kinds", s.followOtherPortalKinds);
     Read(j, "vanish_radius", s.vanishRadius);
     Read(j, "out_of_range_cells", s.outOfRangeCells);

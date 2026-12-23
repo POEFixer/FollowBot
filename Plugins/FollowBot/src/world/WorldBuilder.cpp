@@ -8,6 +8,8 @@
 #include "../common/Strings.h"
 #include "../nav/NavGrid.h"
 #include "../stash/StashDiag.h"
+#include "../stash/StashLogic.h"
+#include "../travel/TravelLogic.h"
 #include "InventoryModel.h"
 
 #include <chrono>
@@ -32,7 +34,7 @@ bool IsServerModEntity(const std::wstring& path) {
 
 // A living hostile monster that can be fought (the Pick My Loot / Auto My Aim test).
 bool IsHostileMonster(const Entity& e) {
-    if (!e.IsValid || e.EntityType != EntityType::Monster || e.CurrentHP <= 0) return false;
+    if (!e.IsValid || e.IsSleeping || e.EntityType != EntityType::Monster || e.CurrentHP <= 0) return false;
     if (e.EntityState == PluginSDK::EntityState::MonsterFriendly) return false;
     if (e.EntityState == PluginSDK::EntityState::PinnacleBossHidden) return false;
     if (e.EntityState == PluginSDK::EntityState::Useless) return false;
@@ -48,6 +50,7 @@ std::string Narrow(const std::wstring& w) { return WideToUtf8(w); }
 void WorldBuilder::Reset() {
     m_scanFlagsSent = false;   // unknown: the next Build sends what it wants (the host cleared ours on disable)
     m_scanFlags = 0;
+    m_stashSearch.Reset();
     m_stashDiagSig = 0;
     m_occMask = ~0ull;
     m_leader.Reset();
@@ -58,8 +61,7 @@ void WorldBuilder::Reset() {
     m_lastItemsMs = 0;
     m_route.clear();
     m_lastRouteMs = 0;
-    m_scanPending = false;
-    m_scanMs = 0;
+    m_scans.Reset();
     m_inv = InventoryState{};
     m_gridPtr = nullptr;
     m_gridW = m_gridH = 0;
@@ -88,9 +90,12 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
     g.gameState = static_cast<int>(snap.State);
     g.inGame = snap.State == PluginSDK::GameState::InGame;
     g.loading = snap.State == PluginSDK::GameState::AreaLoading || snap.State == PluginSDK::GameState::Loading;
-    g.escapeMenu = snap.State == PluginSDK::GameState::Escape;
+    // PoE2 1.0: with the mouse interface the menu is a panel of the HUD and the state stays
+    // InGame; IsPaused knows both forms (POEFixer 402 or newer, the state alone before).
+    g.escapeMenu = snap.State == PluginSDK::GameState::Escape || snap.IsPaused;
     HWND game = snap.GameWindow ? snap.GameWindow : sdk.Game.GetGameWindow();
     g.gameWindow = reinterpret_cast<uintptr_t>(game);
+    g.skillTreeOpen = snap.IsSkillTreeVisible;
     g.foregroundExact = game != nullptr && ::GetForegroundWindow() == game;
     g.menuVisible = sdk.Game.IsMenuVisible();
     g.screenW = snap.ScreenWidth;
@@ -107,7 +112,7 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
     g.hostHasControlNames = sdk.Ui.HasControlNames() && sdk.Ui.HasFindElements();
     g.hostHasStashTabs = sdk.Game.HasStashTabs();
     g.hostHasStashObjects = sdk.Game.HasStashObjects() && sdk.Overlay.HasEntityScanFlags();
-    UpdateScanFlags(g, p.botActive);
+    UpdateScanFlags(g, p, req.stashSearch, now);
 
     const bool areaChanged = !m_haveArea || g.areaCounter != m_area;
     if (areaChanged) {
@@ -117,7 +122,7 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
         m_lastItemsMs = 0;
         m_items.clear();
         m_route.clear();
-        m_scanPending = false;
+        m_scans.Reset();
         m_inv = InventoryState{};
         m_lastGridPollMs = 0;   // poll the grid at once
     }
@@ -176,7 +181,9 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
 
     // --- other players ----------------------------------------------------
     for (const Entity& e : snap.Entities) {
-        if (!e.IsValid || e.EntityType != EntityType::Player) continue;
+        // Asleep: the game's leftover of somebody who is no longer here (the stash search asks the host
+        // for sleeping entities too). Hosts up to 420 never say so: StashSearch.h keeps that search short.
+        if (!e.IsValid || e.IsSleeping || e.EntityType != EntityType::Player) continue;
         if (e.EntitySubtype != PluginSDK::EntitySubtype::PlayerOther || e.Id == self.id) continue;
         PlayerInfo pi;
         pi.id = e.Id;
@@ -241,6 +248,12 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
     // --- monsters (every tick) ---------------------------------------------
     {
         const PluginSDK::Snapshot ms = sdk.Game.GetSnapshot(EntityType::Monster);
+        m_hiddenMonsters.BeginTick(now, g.areaCounter);
+        const auto carriesHiddenBuff = [&sdk](uintptr_t buffsAddr) {
+            for (const auto& b : sdk.Components.EnumerateBuffs(buffsAddr))
+                if (IsHiddenMonsterBuff(b.Name)) return true;
+            return false;
+        };
         for (const Entity& e : ms.Entities) {
             if (!IsHostileMonster(e)) continue;
             const Vec2 grid{e.GridPositionX, e.GridPositionY};
@@ -260,6 +273,8 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
             m.dist = d;
             m.modelHeight = e.ModelBoundsZ;
             m.path = Narrow(e.Path);
+            // Nothing counts enemies while the bot is stopped: no reads then.
+            if (p.botActive) m.hidden = m_hiddenMonsters.Check(m.id, m.buffsAddr, carriesHiddenBuff);
             w.monsters.push_back(std::move(m));
         }
     }
@@ -280,21 +295,26 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
     BuildRequested(w, req, now);
 }
 
-void WorldBuilder::UpdateScanFlags(const GameGate& g, bool botActive) {
+void WorldBuilder::UpdateScanFlags(const GameGate& g, const BuildParams& p, bool runNeedsStash, uint64_t now) {
     const PluginSDK::Context& sdk = *m_sdk;
     if (!sdk.Overlay.HasEntityScanFlags()) {
         m_scanFlags = 0;
         m_scanFlagsSent = true;
         return;
     }
-    // Only while the bot runs and we stand in a town / hideout: the sleeping walk
-    // is the most expensive part of the host's entity scan. A loading screen (or
-    // any not-in-game state) keeps what was asked; stopping always drops it.
+    // Only while the bot runs, stands in a town / hideout and looks for a stash there
+    // (StashSearch.h); the sleeping walk is also the most expensive part of the host's
+    // entity scan. A loading screen (or any not-in-game state) keeps what was asked;
+    // stopping always drops it.
     uint32_t want = m_scanFlags;
-    if (!botActive || !g.attached) {
+    if (!p.botActive || !g.attached) {
         want = 0;
+        m_stashSearch.Reset();
     } else if (g.inGame && !g.loading) {
-        want = (g.isTown || g.isHideout)
+        // The remembered objects are still the last area's until the next refresh.
+        const bool known = m_interactables.AreaCounter() == g.areaCounter &&
+                           PickStashObject(m_interactables.All(), p.guildStash, {}) != nullptr;
+        want = (g.isTown || g.isHideout) && m_stashSearch.Wants(now, g.areaCounter, p.guildStash, known, runNeedsStash)
                    ? (PluginSDK::EntityScan::IncludeSleeping | PluginSDK::EntityScan::StashObjects)
                    : 0u;
     }
@@ -304,7 +324,7 @@ void WorldBuilder::UpdateScanFlags(const GameGate& g, bool botActive) {
     m_scanFlagsSent = true;
 }
 
-void WorldBuilder::MergeStashObjects(std::vector<Interactable>& visible) {
+void WorldBuilder::MergeStashObjects(std::vector<Interactable>& visible, uint64_t now) {
     const PluginSDK::Context& sdk = *m_sdk;
     int status = kStashObjUnsupported;
     std::optional<std::vector<PluginSDK::StashObject>> objs;
@@ -314,13 +334,17 @@ void WorldBuilder::MergeStashObjects(std::vector<Interactable>& visible) {
         } else {
             objs = sdk.Game.EnumerateStashObjects();
             status = objs ? static_cast<int>(objs->size()) : kStashObjNotReady;
+            if (objs) m_stashSearch.Answered(now);
         }
     }
+    // The search is over: the diagnostics keep what it found.
+    const bool keepList = status == kStashObjNotRequested && m_stashSearch.HasAnswer(m_area);
     // Diagnostics signature: status, flags and every object's id and cell.
     uint64_t sig = 1469598103934665603ull;
     auto mix = [&sig](uint64_t v) { sig = (sig ^ v) * 1099511628211ull; };
     mix(static_cast<uint64_t>(static_cast<int64_t>(status)));
     mix(m_scanFlags);
+    mix(keepList ? 1 : 0);
     if (objs) {
         for (const PluginSDK::StashObject& o : *objs) {
             const bool guild = o.Domain == PluginSDK::StashDomain::Guild;
@@ -355,8 +379,9 @@ void WorldBuilder::MergeStashObjects(std::vector<Interactable>& visible) {
     m_stashDiagSig = sig;
     const uint32_t flags = m_scanFlags;
     GlobalStashDiag().Update([&](StashDiagData& d) {
-        d.objectsStatus = status;
         d.scanFlags = flags;
+        if (keepList) return;
+        d.objectsStatus = status;
         d.objects.clear();
         if (!objs) return;
         for (const PluginSDK::StashObject& o : *objs) {
@@ -423,6 +448,8 @@ void WorldBuilder::BuildInteractables(World& w, uint64_t now) {
                 EntityTraits tr;
                 tr.isAreaTransitionType = e.EntityType == EntityType::AreaTransition;
                 tr.hasTriggerableBlockage = e.Components.TriggerableBlockage != 0;
+                tr.hasPortalParts =
+                    e.Components.Targetable != 0 && e.Components.StateMachine != 0 && e.Components.Transitionable != 0;
                 const std::string path = Narrow(e.Path);
                 bool closed = false;
                 if (tr.hasTriggerableBlockage) {
@@ -432,6 +459,7 @@ void WorldBuilder::BuildInteractables(World& w, uint64_t now) {
                 }
                 const InteractKind kind = ClassifyInteractable(path, tr);
                 if (kind == InteractKind::Other) continue;
+                if (e.IsSleeping && kind != InteractKind::Stash && kind != InteractKind::GuildStash) continue;
                 Interactable it;
                 it.id = e.Id;
                 it.address = e.Address;
@@ -451,18 +479,18 @@ void WorldBuilder::BuildInteractables(World& w, uint64_t now) {
                     const auto tr2 = sdk.Components.ReadTransitionable(it.transitionableAddr);
                     if (tr2.Valid) it.transitionState = tr2.CurrentState;
                 }
-                if (kind == InteractKind::Portal && it.stateMachineAddr) {
-                    // MultiplexPortal shared state "portal" (index 1, define order): the portal kind.
+                if (kind == InteractKind::Portal && it.stateMachineAddr && HasPortalKind(path)) {
+                    // MultiplexPortal's first shared state, "portal", is the portal kind.
                     uint64_t value = 0;
-                    if (sdk.Sekhema.GetStateMachineValue(it.stateMachineAddr, 1, value) && value < 32)
-                        it.portalType = static_cast<int>(value);
+                    if (sdk.Sekhema.GetStateMachineValue(it.stateMachineAddr, 0, value))
+                        it.portalType = travel::DecodePortalKind(value);
                 }
                 it.open = kind == InteractKind::Door ? !closed : it.targetable;
                 visible.push_back(std::move(it));
             }
         }
         // Host 365+: stash objects the entity list drops (invalid flag), in town / hideout.
-        MergeStashObjects(visible);
+        MergeStashObjects(visible, now);
         m_interactables.Update(w.gate.areaCounter, visible, now);
     }
     w.interactables = m_interactables.All();
@@ -472,7 +500,7 @@ void WorldBuilder::BuildItems(World& w) {
     m_items.clear();
     const PluginSDK::Snapshot s = m_sdk->Game.GetSnapshot(EntityType::Item);
     for (const Entity& e : s.Entities) {
-        if (!e.IsValid || e.EntityType != EntityType::Item || !e.Components.HasWorldItem() || e.Address == 0) continue;
+        if (!e.IsValid || e.IsSleeping || e.EntityType != EntityType::Item || !e.Components.HasWorldItem() || e.Address == 0) continue;
         GroundItem gi;
         gi.id = e.Id;
         gi.address = e.Address;
@@ -486,89 +514,103 @@ void WorldBuilder::BuildItems(World& w) {
 }
 
 void WorldBuilder::BuildInventory(World& w, bool fast, uint64_t now) {
-    const uint64_t every = fast ? 200 : 400;
     const PluginSDK::Context& sdk = *m_sdk;
-    if (!m_scanPending && (m_scanMs == 0 || now - m_scanMs >= every)) {
-        sdk.Inventory.Scan(-1);
-        m_scanMs = now;
-        m_scanPending = true;
-    } else if (m_scanPending && now - m_scanMs >= 80) {
-        m_scanPending = false;
-        std::vector<InvListingEntry> listing;
-        bool haveBackpack = false;
-        std::vector<BagItem> bag;
-        bool cursorItem = false;
-        for (const auto& inv : sdk.Inventory.GetAll()) {
-            InvListingEntry e;
-            e.id = inv.InventoryId;
-            const char* name = sdk.Inventory.GetName(inv.InventoryId);
-            e.name = name ? name : "";
-            e.cols = inv.TotalBoxesX;
-            e.rows = inv.TotalBoxesY;
-            e.grid.valid = inv.Grid.Valid;
-            e.grid.x = inv.Grid.GridScreenX;
-            e.grid.y = inv.Grid.GridScreenY;
-            e.grid.cell = inv.Grid.CellSize;
-            e.grid.cols = inv.TotalBoxesX;
-            e.grid.rows = inv.TotalBoxesY;
-            e.grid.inventoryId = inv.InventoryId;
-            for (const auto& it : inv.Items) {
-                BagItem b;
-                b.address = it.Address;
-                b.x = it.SlotX;
-                b.y = it.SlotY;
-                b.w = it.Width > 0 ? it.Width : 1;
-                b.h = it.Height > 0 ? it.Height : 1;
-                b.stack = it.StackCount;
-                b.isCurrency = it.IsCurrency;
-                b.path = it.Path;
-                b.baseName = it.BaseTypeName;
-                b.uniqueName = it.UniqueName;
-                e.items.push_back(std::move(b));
+    if (m_scans.AwaitsBackpack()) ReadBackpack(w.gate.areaCounter);
+    switch (m_scans.Next(now, fast, m_inv.itemsStamp)) {
+        case InventoryScans::Act::None:
+            break;
+        case InventoryScans::Act::ScanAll:
+            sdk.Inventory.Scan(-1);
+            break;
+        case InventoryScans::Act::ScanBackpack:
+            sdk.Inventory.Scan(kBackpackInventoryId);
+            break;
+        case InventoryScans::Act::ReadListing: {
+            std::vector<InvListingEntry> listing;
+            for (const auto& inv : sdk.Inventory.GetAll()) {
+                InvListingEntry e;
+                e.id = inv.InventoryId;
+                const char* name = sdk.Inventory.GetName(inv.InventoryId);
+                e.name = name ? name : "";
+                e.cols = inv.TotalBoxesX;
+                e.rows = inv.TotalBoxesY;
+                e.grid.valid = inv.Grid.Valid;
+                e.grid.x = inv.Grid.GridScreenX;
+                e.grid.y = inv.Grid.GridScreenY;
+                e.grid.cell = inv.Grid.CellSize;
+                e.grid.cols = inv.TotalBoxesX;
+                e.grid.rows = inv.TotalBoxesY;
+                e.grid.inventoryId = inv.InventoryId;
+                e.items.resize(inv.Items.size());   // the panels need only how many there are
+                listing.push_back(std::move(e));
             }
-            if (inv.InventoryId == kBackpackInventoryId) {
-                haveBackpack = true;
-                bag = e.items;
-            } else if (inv.InventoryId == kCursorInventoryId) {
-                cursorItem = !inv.Items.empty();
+            // Is the game's inventory panel really open? The address is 0 when the host has none.
+            const uintptr_t panelRoot = sdk.Ui.GetUiRoot();
+            GamePanels panels;
+            if (panelRoot != 0) panels.inventory = sdk.Ui.IsVisible(panelRoot) ? InventoryPanel::Open : InventoryPanel::Closed;
+            panels.skillTree = w.gate.skillTreeOpen;
+            if (sdk.Ui.HasControlNames()) {
+                for (const uintptr_t child : sdk.Ui.GetChildren(sdk.Ui.GetGameUiRoot())) {
+                    if (!sdk.Ui.IsVisible(child)) continue;
+                    std::string window = sdk.Ui.GetControlName(child);
+                    if (IsPanelWindowName(window)) panels.windows.push_back(std::move(window));
+                }
             }
-            listing.push_back(std::move(e));
+            const PanelState ps = DetectPanels(listing, panels);
+            m_inv.readMs = now;
+            m_inv.stamp = m_scans.ListingRequestedMs();   // "scanned after X" tests compare it
+            m_inv.anyPanelOpen = ps.anyPanelOpen;
+            m_inv.openGrids = ps.open;
+            m_inv.backpackOpen = ps.backpackOpen;
+            m_inv.stashOpen = ps.stashOpen;
+            m_inv.guildOpen = ps.guildOpen;
+            m_inv.openStashInventoryId = ps.openStashId;
+            m_inv.stashItemCount = ps.stashItemCount;
+            m_inv.backpack = ps.backpack;
+            m_inv.stash = ps.stash;
+            ReadBackpack(w.gate.areaCounter);   // a full scan read it if it is on screen
+            break;
         }
-        const PanelState ps = DetectPanels(listing);
-        InventoryState st;
-        st.readMs = now;
-        st.stamp = m_scanMs;   // when this listing's scan was requested: "scanned after X" tests compare it
-        st.valid = haveBackpack;
-        st.items = std::move(bag);
-        st.usedCells = ComputeOccupancy(st.items, st.occupied);
-        st.freeCells = kBackpackCells - st.usedCells;
-        st.cursorKnown = true;
-        st.cursorHasItem = cursorItem;
-        st.anyPanelOpen = ps.anyPanelOpen;
-        st.backpackOpen = ps.backpackOpen;
-        st.stashOpen = ps.stashOpen;
-        st.guildOpen = ps.guildOpen;
-        st.openStashInventoryId = ps.openStashId;
-        st.stashItemCount = ps.stashItemCount;
-        st.backpack = ps.backpack;
-        st.stash = ps.stash;
-        if (haveBackpack) {   // the Stash tab's protected-cells editor shows what is in the backpack
-            uint64_t mask = 0;
-            for (int i = 0; i < kBackpackCells; ++i)
-                if (st.occupied[static_cast<size_t>(i)]) mask |= 1ull << i;
-            if (mask != m_occMask) {
-                m_occMask = mask;
-                const auto occ = st.occupied;
-                GlobalStashDiag().Update([&](StashDiagData& d) {
-                    d.backpackValid = true;
-                    d.occupied = occ;
-                });
-            }
-        }
-        m_inv = std::move(st);
     }
     w.inv = m_inv;
     w.inv.listingFresh = m_inv.readMs != 0 && now - m_inv.readMs < 1500;
+}
+
+// The backpack's items with the time and the area they were really read in: the listing
+// also names a backpack whose items the host never read, or read long ago.
+void WorldBuilder::ReadBackpack(uint32_t area) {
+    PluginSDK::InventorySnapshot s = m_sdk->Inventory.ReadSnapshot(kBackpackInventoryId);
+    BackpackReading r;
+    r.ready = s.Ready;
+    r.area = static_cast<uint32_t>(s.AreaChangeCounter);
+    r.stamp = s.ScanStamp;
+    r.items.reserve(s.Value.Items.size());
+    for (auto& it : s.Value.Items) {
+        BagItem b;
+        b.address = it.Address;
+        b.x = it.SlotX;
+        b.y = it.SlotY;
+        b.w = it.Width > 0 ? it.Width : 1;
+        b.h = it.Height > 0 ? it.Height : 1;
+        b.stack = it.StackCount;
+        b.isCurrency = it.IsCurrency;
+        b.path = std::move(it.Path);
+        b.baseName = std::move(it.BaseTypeName);
+        b.uniqueName = std::move(it.UniqueName);
+        r.items.push_back(std::move(b));
+    }
+    if (!TakeBackpack(m_inv, area, std::move(r))) return;
+    // The Stash tab's protected-cells editor shows what is in the backpack.
+    uint64_t mask = 0;
+    for (int i = 0; i < kBackpackCells; ++i)
+        if (m_inv.occupied[static_cast<size_t>(i)]) mask |= 1ull << i;
+    if (mask == m_occMask) return;
+    m_occMask = mask;
+    const auto occ = m_inv.occupied;
+    GlobalStashDiag().Update([&](StashDiagData& d) {
+        d.backpackValid = true;
+        d.occupied = occ;
+    });
 }
 
 void WorldBuilder::BuildRequested(World& w, const WorldRequests& req, uint64_t now) {

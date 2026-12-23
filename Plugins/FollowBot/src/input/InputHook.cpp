@@ -3,8 +3,6 @@
 
 #include "../common/Clock.h"
 
-#include <cstdlib>
-
 namespace fb {
 
 namespace {
@@ -46,17 +44,15 @@ LRESULT CALLBACK UserActivityMonitor::MouseProc(int code, WPARAM wp, LPARAM lp) 
     UserActivityMonitor* self = g_monitor.load();
     if (code == HC_ACTION && self && lp) {
         const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
-        if ((ms->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) == 0 && self->GameInFront()) {
-            if (wp == WM_MOUSEMOVE) {
-                const int th = self->m_moveThreshold.load();
-                if (self->m_haveMove &&
-                    (std::abs(ms->pt.x - self->m_lastMove.x) >= th || std::abs(ms->pt.y - self->m_lastMove.y) >= th))
-                    self->Stamp();
-                self->m_lastMove = ms->pt;
-                self->m_haveMove = true;
-            } else {
-                self->Stamp();
-            }
+        if ((ms->flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0) {
+            // The bot (or another plugin) moved the cursor: a physical event after it
+            // starts from there.
+            self->m_moves.OnInjected(ms->pt.x, ms->pt.y);
+        } else {
+            // The filter follows the cursor in every window; only the game counts.
+            const bool acted = wp != WM_MOUSEMOVE ||
+                               self->m_moves.OnPhysical(ms->pt.x, ms->pt.y, NowMs(), self->m_moveThreshold.load());
+            if (acted && self->GameInFront()) self->Stamp();
         }
     }
     return ::CallNextHookEx(nullptr, code, wp, lp);
