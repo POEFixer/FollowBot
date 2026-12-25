@@ -2,9 +2,11 @@
 // its metadata path, and the per-area memory of the ones seen (design §5.1).
 // Pure: no SDK.
 //
-// Classification is ONE data table (Interactables.cpp, kRules): a patch that
-// renames or adds an object kind needs one edit there. Matching is a
-// case-sensitive prefix (or substring) test on the "@"-stripped path.
+// Classification is a data table (Interactables.cpp, kRules) of case-sensitive
+// prefixes and exact paths, tested on the "@"-stripped path: a patch that renames or
+// adds an object needs one edit there. Outside the table: "_ArenaPortal" anywhere in
+// a transition's path makes it a boss arena, stashes go by StashPathRank, doors by
+// their blockage component.
 #pragma once
 
 #include "World.h"
@@ -19,12 +21,10 @@ namespace fb {
 struct EntityTraits {
     bool isAreaTransitionType = false;  // EntityType::AreaTransition (has the AreaTransition component)
     bool hasTriggerableBlockage = false;
-    bool blockageClosed = false;        // TriggerableBlockage.IsClosed (valid only with the component)
     bool hasPortalParts = false;        // Targetable, StateMachine and Transitionable: every MultiplexPortal has them
 };
 
-// InteractKind for a path; Other when nothing matches (not an interactable the
-// bot uses). Doors are decided by the blockage component, not the path.
+// Other when nothing matches: not an interactable the bot uses.
 InteractKind ClassifyInteractable(std::string_view path, const EntityTraits& traits);
 
 // Whether a Portal of this path is a MultiplexPortal (portal skins included): only
@@ -32,7 +32,7 @@ InteractKind ClassifyInteractable(std::string_view path, const EntityTraits& tra
 // the same state is something else (players nearby, open or closed).
 bool HasPortalKind(std::string_view path);
 
-// Own / guild stash by path (copy of core/StashPathMatch.h rules):
+// Own / guild stash by path (a copy of POEFixer/core/StashPathMatch.h: change both):
 // 2 = the unskinned object of that domain, 1 = another stash of the domain
 // (skin, affinity, pet stash), 0 = not one.
 int StashPathRank(std::string_view path, bool guild);

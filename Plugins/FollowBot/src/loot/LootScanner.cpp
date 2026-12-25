@@ -1,6 +1,4 @@
-// LootScanner.cpp - the PluginSDK side of the loot scanner: reads the inner
-// item of a ground WorldItem and asks the host price list (by item on POEFixer
-// 371+, else by name). Everything else is the pure core in LootScanCore.h.
+// The PluginSDK side of the loot scanner; everything else is the pure core in LootScanCore.h.
 // FB_TESTS_EXCLUDE: adapter (includes PluginSDK.h); the unit tests link their own LootScanner::Update.
 #include "LootScanner.h"
 

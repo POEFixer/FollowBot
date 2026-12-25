@@ -35,15 +35,16 @@ const char* RecoveryStepName(RecoveryStep s) {
     return Key("common_unknown");
 }
 
-// ---------------------------------------------------------------------------
-// Detector
-// ---------------------------------------------------------------------------
-
 void StuckDetector::Reset(uint64_t now) {
     m_active = false;
     m_activeSinceMs = now;
     m_anchorMs = now;
     m_cause = StuckCause::None;
+}
+
+void StuckDetector::Clear(uint64_t now) {
+    Reset(now);
+    m_history.clear();
 }
 
 void StuckDetector::Push(uint64_t now, const Vec2& pos, int historyMs) {
@@ -98,9 +99,6 @@ bool StuckDetector::Update(uint64_t now, const Vec2& pos, const Vec2& goal, cons
         m_cause = StuckCause::None;
         return false;
     }
-    // Progress along the planned path: this tick's step projected on the path's
-    // direction where the bot stands (walking a detour that leads away from the
-    // goal is progress; a straight-line measure to the goal would call it stuck).
     m_along += Dot(pos - m_lastPos, PathDirection(path, pos, goal));
     m_lastPos = pos;
     // Displacement window: only once the bot has been trying for a whole window.
@@ -128,10 +126,6 @@ bool StuckDetector::Update(uint64_t now, const Vec2& pos, const Vec2& goal, cons
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// Ladder
-// ---------------------------------------------------------------------------
-
 RecoveryStep RecoveryLadder::Next(const LadderOptions& o) {
     static constexpr RecoveryStep kOrder[] = {RecoveryStep::RepathBlock, RecoveryStep::SideStep,
                                               RecoveryStep::Door,        RecoveryStep::Backtrack,
@@ -142,18 +136,10 @@ RecoveryStep RecoveryLadder::Next(const LadderOptions& o) {
         const bool applies = (s == RecoveryStep::Door && o.door) || (s == RecoveryStep::Backtrack && o.backtrack) ||
                              (s == RecoveryStep::Dodge && o.dodge) || (s == RecoveryStep::EscapeProbe && o.escape) ||
                              s == RecoveryStep::RepathBlock || s == RecoveryStep::SideStep;
-        if (applies) {
-            m_current = s;
-            return s;
-        }
+        if (applies) return s;
     }
-    m_current = RecoveryStep::GiveUp;
-    return m_current;
+    return RecoveryStep::GiveUp;
 }
-
-// ---------------------------------------------------------------------------
-// Executor
-// ---------------------------------------------------------------------------
 
 void StuckRecovery::Reset(uint64_t now) {
     m_detector.Reset(now);
@@ -161,18 +147,36 @@ void StuckRecovery::Reset(uint64_t now) {
     m_step = RecoveryStep::None;
     m_stepUntilMs = 0;
     m_stepSteers = false;
-    m_goodSinceMs = now;
+    m_goodMs = 0;
     m_gaveUp = false;
+}
+
+void StuckRecovery::Clear(uint64_t now) {
+    Reset(now);
+    m_detector.Clear(now);
+    m_marks.clear();
+}
+
+// Time since the last call, 100 ms at most: a gap without calls must not count toward the ladder's reset.
+uint64_t StuckRecovery::Elapsed(uint64_t now) {
+    const uint64_t ms = now - m_lastTickMs;
+    m_lastTickMs = now;
+    return (std::min)(ms, uint64_t{100});
 }
 
 void StuckRecovery::NoteIdle(const World& w, uint64_t now) {
     static const std::vector<Vec2> kNoPath;
-    m_detector.Update(now, w.self.grid, w.self.grid, kNoPath, 1.f, false, false, m_cfg.detect);
+    const uint64_t elapsed = Elapsed(now);
+    if (w.self.HasPosition()) {
+        m_detector.Update(now, w.self.grid, w.self.grid, kNoPath, 1.f, false, false, m_cfg.detect);
+        if (Dist(w.self.grid, m_snag) >= m_cfg.detect.minDisplacement * 2.f) m_goodMs += elapsed;
+    } else {
+        m_detector.Reset(now);   // not read: no position to remember
+    }
     if (m_step != RecoveryStep::None && m_step != RecoveryStep::GiveUp) {
         m_step = RecoveryStep::None;
         m_stepSteers = false;
     }
-    m_goodSinceMs = now;
 }
 
 Vec2 StuckRecovery::PathDirection(const World& w, const PathPlanner& planner, const Vec2& goal) const {
@@ -252,7 +256,11 @@ bool StuckRecovery::StartStep(const World& w, Mover& mover, PathPlanner& planner
                                              {"step", Tr(RecoveryStepName(m_step))}}));
     switch (m_step) {
         case RecoveryStep::RepathBlock: {
-            const Vec2 ahead = w.self.grid + dir * 3.f;
+            // Counted along the longer axis: the block starts at the next cell in every
+            // direction and never covers the cell we stand on.
+            const float axis = (std::max)(std::fabs(dir.x), std::fabs(dir.y));
+            const float cells = (std::max)(3.f, static_cast<float>(m_cfg.blockRadius) + 1.f);
+            const Vec2 ahead = w.self.grid + dir / axis * cells;
             planner.AddTemporaryBlock(ahead, m_cfg.blockRadius, now + static_cast<uint64_t>(m_cfg.blockMs));
             planner.RequestReplan();
             m_stepUntilMs = now;   // instantaneous
@@ -268,11 +276,18 @@ bool StuckRecovery::StartStep(const World& w, Mover& mover, PathPlanner& planner
         case RecoveryStep::Door: {
             mover.Stop(act);
             Vec2 screen;
-            if (door && ProjectLifted(w.proj, door->world, door->modelHeight * 0.5f, screen) && OnScreen(w.proj, screen, 4.f)) {
-                act.WorldClick(screen, 120, 50, VK_LBUTTON, nullptr, 0);
-                log.Add(LogCat::Stuck, TrF("log_stuck_door", {{"id", Num("%u", door->id)},
-                                                              {"x", Num("%.0f", door->grid.x)},
-                                                              {"y", Num("%.0f", door->grid.y)}}));
+            if (door) {
+                const char* failed = Key("click_fail_off_screen");
+                if (ProjectLifted(w.proj, door->world, door->modelHeight * 0.5f, screen) && OnScreen(w.proj, screen, 4.f)) {
+                    const ActResult r = act.WorldClick(screen, 120, 50, VK_LBUTTON, nullptr, 0);
+                    failed = r == ActResult::Ok ? nullptr : ActResultName(r);
+                }
+                if (failed)
+                    log.Add(LogCat::Stuck, TrF("log_click_failed", {{"id", Num("%u", door->id)}, {"why", Tr(failed)}}));
+                else
+                    log.Add(LogCat::Stuck, TrF("log_stuck_door", {{"id", Num("%u", door->id)},
+                                                                  {"x", Num("%.0f", door->grid.x)},
+                                                                  {"y", Num("%.0f", door->grid.y)}}));
             }
             planner.RequestReplan();
             m_stepUntilMs = now + 400;   // let it open
@@ -286,7 +301,7 @@ bool StuckRecovery::StartStep(const World& w, Mover& mover, PathPlanner& planner
         case RecoveryStep::Dodge: {
             m_dodgeAnimAtPress = w.self.animationId;
             const ActResult r = mover.Dodge(w, dir, act);
-            m_dodgeCheckUntil = now + 400;
+            m_dodgeCheckUntil = r == ActResult::Ok ? now + 400 : 0;
             if (r != ActResult::Ok) log.Add(LogCat::Stuck, TrF("log_stuck_dodge_not_sent", {{"why", Tr(ActResultName(r))}}));
             m_stepUntilMs = now + 450;
             return true;
@@ -305,8 +320,15 @@ bool StuckRecovery::StartStep(const World& w, Mover& mover, PathPlanner& planner
 
 RecoveryState StuckRecovery::Tick(const World& w, Mover& mover, PathPlanner& planner, Actuator& act, BotLog& log,
                                   const Vec2& goal, float arrivalRadius, bool active, uint64_t now) {
+    const uint64_t elapsed = Elapsed(now);
     if (m_gaveUp) return RecoveryState::GaveUp;
-    // A running step.
+    if (!w.self.HasPosition()) {
+        // The position was not read: nothing to judge, remember or steer from.
+        m_detector.Reset(now);
+        if (m_step == RecoveryStep::None) return RecoveryState::Normal;
+        if (m_stepSteers) mover.Stop(act);
+        return RecoveryState::Recovering;
+    }
     if (m_step != RecoveryStep::None && m_step != RecoveryStep::GiveUp) {
         if (m_step == RecoveryStep::Dodge && m_dodgeCheckUntil != 0) {
             if (w.self.animationId != m_dodgeAnimAtPress) {
@@ -327,7 +349,6 @@ RecoveryState StuckRecovery::Tick(const World& w, Mover& mover, PathPlanner& pla
             }
             return RecoveryState::Recovering;
         }
-        // Step finished.
         if (m_stepSteers) mover.Stop(act);
         if (m_step != RecoveryStep::RepathBlock) planner.RequestReplan();
         m_step = RecoveryStep::None;
@@ -338,10 +359,10 @@ RecoveryState StuckRecovery::Tick(const World& w, Mover& mover, PathPlanner& pla
     const bool stuck = m_detector.Update(now, w.self.grid, goal, planner.Path(), arrivalRadius, active,
                                          mover.IgnitionPending(now), m_cfg.detect);
     if (!stuck) {
-        // Good progress for a while resets the ladder.
-        const bool moving = active && m_detector.MovedWithin(now, m_cfg.detect.windowMs) >= m_cfg.detect.minDisplacement * 2.f;
-        if (!moving) m_goodSinceMs = now;
-        else if (m_ladder.Index() > 0 && now - m_goodSinceMs >= static_cast<uint64_t>(m_cfg.ladderResetMs)) {
+        // Free of the last snag for a while: the next one starts the ladder anew.
+        if (active && m_detector.MovedWithin(now, m_cfg.detect.windowMs) >= m_cfg.detect.minDisplacement * 2.f)
+            m_goodMs += elapsed;
+        if (m_ladder.Index() > 0 && m_goodMs >= static_cast<uint64_t>(m_cfg.ladderResetMs)) {
             log.Add(LogCat::Stuck, Tr("log_stuck_ladder_reset"));
             m_ladder.Reset();
         }
@@ -350,7 +371,8 @@ RecoveryState StuckRecovery::Tick(const World& w, Mover& mover, PathPlanner& pla
     ++m_episodes;
     m_marks.push_back(w.self.grid);
     if (m_marks.size() > 32) m_marks.erase(m_marks.begin());
-    m_goodSinceMs = now;
+    m_snag = w.self.grid;
+    m_goodMs = 0;
     if (!StartStep(w, mover, planner, act, log, goal, now)) {
         m_gaveUp = true;
         mover.Stop(act);

@@ -1,13 +1,10 @@
-// Tabs.h - helpers shared by the settings tabs (ui/*.cpp) and the debug tools.
-// The tabs themselves are FollowBotPlugin members (DrawTab*), one file each:
-// SettingsUi.cpp (tab bar, header, General), UiFollow.cpp (Follow & Movement),
-// UiTravel.cpp, UiLoot.cpp, UiSkills.cpp, UiStash.cpp, UiSafety.cpp
-// (Death & Safety), UiDebug.cpp, Overlay.cpp (debug overlay + status window),
-// DebugTools.cpp (dumps).
+// Helpers shared by the settings tabs (ui/*.cpp) and the debug tools. The tabs are FollowBotPlugin members
+// (DrawTab*), one file each: SettingsUi.cpp (tab bar, header, General), UiFollow.cpp, UiTravel.cpp, UiLoot.cpp,
+// UiSkills.cpp, UiStash.cpp, UiSafety.cpp, UiDebug.cpp; Overlay.cpp draws over the game, DebugTools.cpp dumps.
 //
-// Texts follow the program language (PluginI18n.h): every literal is a key of
-// lang/en.json drawn through I18n::Tr / TrF / TrId; the worker's texts arrive as
-// keys or LocTexts and are translated here, on the render thread (ui::Text).
+// Texts follow the program language (PluginI18n.h): every literal is a key of lang/en.json drawn through
+// I18n::Tr / TrF / TrId; the worker's texts arrive as keys or LocTexts and are translated here, on the render
+// thread (ui::Text).
 #pragma once
 
 #include <imgui.h>
@@ -42,6 +39,9 @@ inline std::string Text(const LocText& t) { return Render(t, &I18n::Tr); }
 // A key kept by the worker ("" = none) in the program language.
 inline const char* KeyText(const std::string& key) { return key.empty() ? "" : I18n::Tr(key.c_str()); }
 
+// The leader's name; without one the automatic pick has not found anybody yet.
+inline std::string LeaderName(const std::string& name) { return name.empty() ? std::string(I18n::Tr("log_leader_auto")) : name; }
+
 // `text` with every '%' doubled: safe inside an ImGui format string.
 inline std::string EscapePercent(std::string_view text) {
     std::string out;
@@ -53,9 +53,8 @@ inline std::string EscapePercent(std::string_view text) {
     return out;
 }
 
-// An ImGui slider / drag format from a translated unit text: "{value} cells" with
-// `spec` ("%.0f") for {value}; every other '%' escaped. A text without {value}
-// is shown as it is ("no requirement").
+// An ImGui slider / drag format from a translated unit text: `spec` ("%.0f") takes the place of {value} in
+// "{value} cells", every other '%' is escaped. A text without {value} is shown as it is ("no requirement").
 inline std::string Units(const char* key, const char* spec) {
     const std::string text = EscapePercent(I18n::Tr(key));
     const std::string_view mark = "{value}";
@@ -64,7 +63,7 @@ inline std::string Units(const char* key, const char* spec) {
     return text.substr(0, at) + spec + text.substr(at + mark.size());
 }
 
-// Several items of one diagnostics line, joined by a separator drawn by code.
+// The non-empty parts as one diagnostics line.
 inline std::string Join(std::initializer_list<std::string> parts) {
     std::string out;
     for (const auto& p : parts) {
@@ -75,16 +74,14 @@ inline std::string Join(std::initializer_list<std::string> parts) {
     return out;
 }
 
-// "<icon>  <text>###<id>": a button with an icon whose id stays the same in
-// every language.
+// "<icon>  <text>###<id>": the ImGui id stays the same in every language.
 inline std::string IconLabel(const char* icon, const char* text, const char* id) {
     return std::string(icon) + "  " + (text ? text : "") + "###" + id;
 }
 
-// A label with a per-item id: "<text>###<id>".
 inline std::string WithId(const std::string& text, const std::string& id) { return text + "###" + id; }
 
-// The texts of a table of keys, for a combo (built every frame).
+// The texts of a table of keys, for a combo: built every frame, the language may change.
 template <size_t N>
 inline std::vector<const char*> TrAll(const char* const (&keys)[N]) {
     std::vector<const char*> out;
@@ -128,7 +125,28 @@ inline std::string RuleLabel(const std::string& label) {
     return label;
 }
 
-// Wrapped text in one colour (warnings, notes).
+// Places the next item on this line when `width` still fits, else on a new one: a row
+// that is longer in another language, or in a narrow menu, wraps instead of being cut off.
+inline void SameLineIfFits(float width) {
+    // After an item the cursor sits at the start of the next line, which gives the content's right edge.
+    const float regionRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= regionRight + 0.5f) ImGui::SameLine();
+}
+
+inline float CheckWidth(const char* label) {
+    return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label).x;
+}
+
+// A key binding (PluginUi::HotkeyCapture). The key pressed to bind it is still down when
+// the capture ends, also when the binding already was that key and nothing changed: it is
+// no hotkey press until it was released (`waitReleaseVk`, HotkeyPoll).
+inline bool CaptureKey(const char* id, int* vk, const char* tip, int& waitReleaseVk) {
+    const bool waiting = PluginUi::IsCapturingHotkey();
+    const bool changed = PluginUi::HotkeyCapture(id, vk, tip);
+    if (waiting && !PluginUi::IsCapturingHotkey()) waitReleaseVk = *vk;
+    return changed;
+}
+
 inline void ColoredWrapped(const ImVec4& color, const char* text) {
     ImGui::PushStyleColor(ImGuiCol_Text, color);
     ImGui::PushTextWrapPos(0.0f);
@@ -139,11 +157,10 @@ inline void ColoredWrapped(const ImVec4& color, const char* text) {
 
 inline void Warning(const char* text) { ColoredWrapped(PluginUi::Colors().Warning, text); }
 
-// "Needs POEFixer 365+" style note for a feature the host cannot serve yet.
+// A note that the host is too old for a feature ("Needs POEFixer 365+").
 inline void HostNote(const char* text) { ColoredWrapped(PluginUi::Colors().TextSecondary, text); }
 
-// A float slider row with a stable id; returns true on change. `unitKey` names a
-// unit text ("{value} cells"); nullptr shows the bare number with `spec`.
+// `unitKey`: a unit text ("{value} cells"); nullptr shows the bare number with `spec`.
 inline bool FloatRow(const PluginUi::LabelColumn& col, const char* label, const char* id, float* v, float lo, float hi,
                      const char* unitKey, const char* spec, const char* tip) {
     const std::string fmt = unitKey ? Units(unitKey, spec) : std::string(spec);
@@ -167,8 +184,9 @@ inline bool OptionalPercent(const char* label, const char* id, float* v, const c
         changed = true;
     }
     if (on) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        const float width = ImGui::GetFontSize() * 8.0f;
+        SameLineIfFits(width);
+        ImGui::SetNextItemWidth(width);
         char sid[64];
         std::snprintf(sid, sizeof(sid), "##%s", id);
         const std::string fmt = Units(I18n::Key("unit_percent"), "%.0f");
@@ -177,14 +195,13 @@ inline bool OptionalPercent(const char* label, const char* id, float* v, const c
     return changed;
 }
 
-// --- debug tools (ui/DebugTools.cpp); run on the worker ------------------
-// Every visible element under the game UI root with its localized text, rect
-// and depth -> <dir>/ui-<time>.txt (English: a debug dump). Returns the result
-// for the Debug tab and the log.
+// Debug tools (DebugTools.cpp, worker). They return the result line for the Debug tab and the log.
+//
+// Every visible element under the game UI root with its text, rectangle and depth -> <dir>/ui-<time>.txt, in
+// English: a debug dump.
 LocText DumpUiTree(const PluginSDK::Context* sdk, const std::filesystem::path& dir);
-// Entities within `radius` cells of us: path, type, subtype, state, grid,
-// components, StateMachine values 0..7, transitionable state, targetable flags
-// -> <dir>/entities-<time>.txt. Returns the result line.
+// Entities within `radius` cells of `self` with their components and the state worth a look
+// -> <dir>/entities-<time>.txt.
 LocText DumpEntities(const PluginSDK::Context* sdk, const std::filesystem::path& dir, const Vec2& self, float radius);
 
 }  // namespace fb::ui

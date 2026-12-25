@@ -1,11 +1,11 @@
-// UiFollow.cpp - the Follow & Movement tab: following distances and goal,
-// steering, sprint, navigation and stuck recovery.
+// The Follow & Movement tab.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
+#include "SliderPush.h"
 #include "Tabs.h"
 
-#include <cstdio>
+#include <algorithm>
 
 using namespace fb;
 using PluginUi::Check;
@@ -13,6 +13,11 @@ using PluginUi::Heading;
 using PluginUi::Hint;
 using PluginUi::LabelColumn;
 using PluginUi::Tip;
+
+namespace {
+// "Follow distance" lowers "Stop distance" when it comes too close (Clamp keeps them 2 cells apart).
+ui::SliderPush<float> g_stopPush;
+}  // namespace
 
 void FollowBotPlugin::DrawTabFollow() {
     Profile& p = EditProfile();
@@ -22,16 +27,17 @@ void FollowBotPlugin::DrawTabFollow() {
     const char* ms = I18n::Key("unit_ms");
     const char* px = I18n::Key("unit_px");
 
-    // --- Following ---------------------------------------------------------
     PluginUi::BeginCard("##following");
     Heading(ICON_FA_PERSON_WALKING, I18n::Tr("follow_following"), I18n::Tr("follow_following_help"));
     {
         const LabelColumn col({I18n::Tr("follow_distance"), I18n::Tr("follow_stop_distance"), I18n::Tr("follow_predict_ahead"),
                                I18n::Tr("follow_formation_slot"), I18n::Tr("follow_slot_spacing"),
-                               I18n::Tr("follow_reacquire"), I18n::Tr("follow_lost_hold")});
+                               I18n::Tr("follow_reacquire")});
         changed |= ui::FloatRow(col, I18n::Tr("follow_distance"), "##followDist", &f.followDistance, 6.f, 150.f, cells, "%.0f",
                                 I18n::Tr("follow_distance_tip"));
-        changed |= ui::FloatRow(col, I18n::Tr("follow_stop_distance"), "##stopDist", &f.stopDistance, 2.f, 140.f, cells, "%.0f",
+        const float stopMax = (std::min)(140.f, f.followDistance - 2.f);
+        f.stopDistance = (std::min)(g_stopPush.Before(ImGui::IsItemActive(), f.stopDistance), stopMax);
+        changed |= ui::FloatRow(col, I18n::Tr("follow_stop_distance"), "##stopDist", &f.stopDistance, 2.f, stopMax, cells, "%.0f",
                                 I18n::Tr("follow_stop_distance_tip"));
         ImGui::BeginDisabled(!f.predict);
         changed |= ui::IntRow(col, I18n::Tr("follow_predict_ahead"), "##predictMs", &f.predictMs, 0, 2000, ms,
@@ -45,8 +51,6 @@ void FollowBotPlugin::DrawTabFollow() {
         ImGui::EndDisabled();
         changed |= ui::IntRow(col, I18n::Tr("follow_reacquire"), "##reacquire", &f.reacquireMs, 1000, 60000, ms,
                               I18n::Tr("follow_reacquire_tip"));
-        changed |= ui::IntRow(col, I18n::Tr("follow_lost_hold"), "##lostHold", &f.lostHoldMs, 0, 10000, ms,
-                              I18n::Tr("follow_lost_hold_tip"));
     }
     changed |= Check(I18n::Tr("follow_predict"), "predict", &f.predict, I18n::Tr("follow_predict_tip"));
     changed |= Check(I18n::Tr("follow_destination"), "followDest", &f.followDestination, I18n::Tr("follow_destination_tip"));
@@ -54,7 +58,6 @@ void FollowBotPlugin::DrawTabFollow() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Movement ------------------------------------------------------------
     PluginUi::BeginCard("##movement");
     Heading(ICON_FA_ROUTE, I18n::Tr("follow_steering"), I18n::Tr("follow_steering_help"));
     {
@@ -73,7 +76,6 @@ void FollowBotPlugin::DrawTabFollow() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Sprint ----------------------------------------------------------------
     PluginUi::BeginCard("##sprint");
     Heading(ICON_FA_PERSON_RUNNING, I18n::Tr("follow_sprint"), I18n::Tr("follow_sprint_help"));
     changed |= Check(I18n::Tr("follow_sprint_on"), "sprint", &f.sprint, I18n::Tr("follow_sprint_on_tip"));
@@ -95,7 +97,6 @@ void FollowBotPlugin::DrawTabFollow() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Navigation ------------------------------------------------------------
     PluginUi::BeginCard("##nav");
     Heading(ICON_FA_DIAGRAM_PROJECT, I18n::Tr("follow_path_finding"), I18n::Tr("follow_path_finding_help"));
     {
@@ -113,7 +114,6 @@ void FollowBotPlugin::DrawTabFollow() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Stuck ------------------------------------------------------------------
     PluginUi::BeginCard("##stuck");
     Heading(ICON_FA_ARROWS_ROTATE, I18n::Tr("follow_unstuck"), I18n::Tr("follow_unstuck_help"));
     {
@@ -165,7 +165,7 @@ void FollowBotPlugin::DrawTabFollow() {
             Hint(I18n::TrF("follow_diag_leader",
                            {{"name", v->leaderName.empty() ? std::string(I18n::Tr("common_none")) : v->leaderName},
                             {"state", v->leaderVisible ? I18n::Tr("follow_diag_visible") : I18n::Tr("follow_diag_not_visible")},
-                            {"cells", Num("%.0f", v->leaderDistance)},
+                            {"cells", v->leaderDistance >= 0.f ? Num("%.0f", v->leaderDistance) : std::string("-")},
                             {"speed", Num("%.1f", v->leaderSpeed)},
                             {"nodes", Num("%d", static_cast<int>(v->leaderRoute.size()))}})
                      .c_str());

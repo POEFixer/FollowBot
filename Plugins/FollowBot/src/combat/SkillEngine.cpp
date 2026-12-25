@@ -17,7 +17,7 @@ namespace fb {
 
 namespace {
 
-// Monsters farther than the widest radius a rule can use get no Targetable read.
+// Monsters farther than the widest radius a rule uses plus this get no Targetable read.
 constexpr float kTargetableMarginCells = 5.f;
 constexpr int   kTargetableReadsPerTick = 24;
 constexpr uint64_t kTargetableTtlMs = 400;
@@ -56,10 +56,6 @@ const char* AimText(const RuleTarget& t) {
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// LOS cache
-// ---------------------------------------------------------------------------
-
 bool SkillEngine::LosCache::Find(uint64_t key, bool& clear) const {
     size_t i = static_cast<size_t>((key * 0x9E3779B97F4A7C15ull) >> 55) % kSize;
     for (size_t probe = 0; probe < 8; ++probe, i = (i + 1) % kSize) {
@@ -86,15 +82,11 @@ void SkillEngine::LosCache::Put(uint64_t key, bool clear) {
     slots[static_cast<size_t>((key * 0x9E3779B97F4A7C15ull) >> 55) % kSize] = Slot{key, gen, clear};
 }
 
-// ---------------------------------------------------------------------------
-
 SkillEngine::SkillEngine() { m_targetable.reserve(256); }
 
 void SkillEngine::Reset() {
     m_whyNot.clear();
     m_lastFireMs.clear();
-    m_lastRule.clear();
-    m_lastCastMs = 0;
     m_nextCastMs = 0;
     m_hold = Hold{};
     m_motion.Reset();
@@ -112,7 +104,7 @@ bool SkillEngine::LineOfSight(const Vec2& from, const Vec2& to) {
     const uint64_t key = CellKey(to);
     bool clear = false;
     if (m_los.Find(key, clear)) return clear;
-    clear = m_losPlanner->LineOfSight(from, to, 1);
+    clear = m_losPlanner->SightLine(from, to);
     m_los.Put(key, clear);
     return clear;
 }
@@ -137,7 +129,6 @@ void SkillEngine::UpdateTargetable(BotContext& ctx) {
         m_targetable.clear();
         m_targetableArea = w.gate.areaCounter;
     }
-    // Widest radius any rule looks at.
     float radius = sk.combatRadius;
     for (const auto& r : sk.rules)
         if (r.enabled) radius = (std::max)(radius, (std::max)(r.maxTargetDistance, r.enemyRadius));
@@ -344,7 +335,6 @@ bool SkillEngine::Fire(BotContext& ctx, size_t index, const RuleTarget& t) {
             m_hold.aim = t.aim;
             m_hold.aimScreen = aim;
             m_hold.targetGrid = t.grid;
-            m_hold.startMs = ctx.now;
             m_hold.untilMs = ctx.now + static_cast<uint64_t>(pressMs);
             m_hold.minUntilMs = ctx.now + static_cast<uint64_t>(kChannelMinMs);
             m_hold.label = r.label;
@@ -358,10 +348,8 @@ bool SkillEngine::Fire(BotContext& ctx, size_t index, const RuleTarget& t) {
         return false;
     }
     m_lastFireMs[index] = ctx.now;
-    m_lastCastMs = ctx.now;
     m_nextCastMs = ctx.now + static_cast<uint64_t>(sk.globalCastGateMs) +
                    static_cast<uint64_t>(act.Random().UniformInt(0, act.Gate().JitterMs()));
-    m_lastRule = r.label;
     ctx.mem.currentRule = r.label;
     SetWhy(index, longPress ? Tr("skill_why_fired_holding") : Tr("skill_why_fired"));
     if (t.aim == AimKind::Monster) {
@@ -382,11 +370,17 @@ bool SkillEngine::TryCast(BotContext& ctx, const Task* current) {
     if (m_whyNot.size() != n) m_whyNot.resize(n);
     if (m_lastFireMs.size() != n) m_lastFireMs.resize(n, 0);
     const World& w = ctx.w;
-    if (w.self.valid) m_motion.Add(ctx.now, w.self.grid, w.gate.areaCounter);
+    if (w.self.HasPosition()) m_motion.Add(ctx.now, w.self.grid, w.gate.areaCounter);
 
     if (!sk.enabled) {
         if (m_hold.active) ReleaseHold(ctx, Key("skill_release_rules_off"));
         const LocText off = Tr("skill_why_rules_off");
+        for (auto& s : m_whyNot) s = off;
+        return false;
+    }
+    if (!m_hold.active && std::none_of(rules.begin(), rules.end(), [](const SkillRule& r) { return r.enabled; })) {
+        // Nothing to judge: no monster is read or sorted for it.
+        const LocText off = Tr("skill_why_off");
         for (auto& s : m_whyNot) s = off;
         return false;
     }
@@ -395,7 +389,6 @@ bool SkillEngine::TryCast(BotContext& ctx, const Task* current) {
     const bool followPath = IsFollowPath(current);
 
     if (m_hold.active && ContinueHold(ctx, current, followPath)) return true;
-    if (n == 0) return false;
 
     const char* taskName = current ? current->Name() : "";
     int chosen = -1;

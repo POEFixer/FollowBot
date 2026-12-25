@@ -169,6 +169,7 @@
     <ClInclude Include="src\input\Actuator.h" />
     <ClInclude Include="src\input\Coordination.h" />
     <ClInclude Include="src\input\HumanMouse.h" />
+    <ClInclude Include="src\input\HeldInput.h" />
     <ClInclude Include="src\input\HotkeyPoll.h" />
     <ClInclude Include="src\input\InputHook.h" />
     <ClInclude Include="src\input\MouseMoveFilter.h" />
@@ -190,6 +191,8 @@
     <ClInclude Include="src\travel\TravelSettings.h" />
     <ClInclude Include="src\travel\TravelTask.h" />
     <ClInclude Include="src\travel\WorldClick.h" />
+    <ClInclude Include="src\ui\LogView.h" />
+    <ClInclude Include="src\ui\SliderPush.h" />
     <ClInclude Include="src\ui\Tabs.h" />
     <ClInclude Include="src\world\HiddenMonsters.h" />
     <ClInclude Include="src\world\Interactables.h" />

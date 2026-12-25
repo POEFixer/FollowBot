@@ -1,6 +1,4 @@
-// UiStash.cpp - the Stash tab: target stash, when to stash (town / hideout and
-// the leave-map portal trip), tab routing, what stays in the backpack
-// (protected cells, keep rules), timing, and the Diagnostics card.
+// The Stash tab: target, when to stash, tab routing, what stays in the backpack, timing, Diagnostics.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
@@ -20,7 +18,7 @@ using PluginUi::Tip;
 
 namespace {
 
-// Render-thread state of this tab (one plugin instance per DLL).
+// Render thread; one plugin instance per DLL.
 struct StashUiState {
     StashDiagData diag;                 // refreshed only when the worker published something new
     int           paint = -1;           // protected-cells drag: -1 none, 0 clear, 1 protect
@@ -34,7 +32,7 @@ StashUiState& UiState() {
     return s;
 }
 
-// The category names in the program language (built every frame: the language may change).
+// Built every frame: the language may change.
 std::vector<const char*> CategoryNames() {
     std::vector<const char*> names;
     names.reserve(kItemCategoryCount);
@@ -50,8 +48,7 @@ ImU32 Col(const ImVec4& c, float alphaMul = 1.0f) {
     return ImGui::GetColorU32(v);   // style alpha applies: dimmed inside BeginDisabled
 }
 
-// The 12 x 5 backpack: click or drag to protect / free cells; a dot marks a cell
-// that holds an item right now (latest listing).
+// The 12 x 5 backpack: click or drag to protect / free cells; a dot marks a cell that holds an item now.
 bool ProtectedCellsGrid(StashSettings& st, const StashDiagData& diag, StashUiState& ui) {
     const PluginUi::Palette pal = PluginUi::Colors();
     const float em = ImGui::GetFontSize();
@@ -111,7 +108,6 @@ void FollowBotPlugin::DrawTabStash() {
     const char* cells = I18n::Key("unit_cells");
     const char* ms = I18n::Key("unit_ms");
 
-    // --- Stash ----------------------------------------------------------------
     PluginUi::BeginCard("##stash");
     Heading(ICON_FA_BOX_ARCHIVE, I18n::Tr("stash_title"), I18n::Tr("stash_title_help"));
     changed |= Check(I18n::Tr("stash_on"), "stashOn", &st.enabled, I18n::Tr("stash_on_tip"));
@@ -132,14 +128,14 @@ void FollowBotPlugin::DrawTabStash() {
     if (ImGui::Button(I18n::TrId("general_hk_stash"))) RequestStashNow();
     ImGui::EndDisabled();
     Tip(running ? I18n::Tr("stash_now_tip") : I18n::Tr("stash_now_stopped_tip"));
-    ImGui::SameLine();
-    if (dg.trigger && dg.trigger[0]) {
-        const std::string pill = I18n::TrF("stash_pill_run", {{"trigger", I18n::Tr(dg.trigger)},
-                                                               {"phase", dg.phase && dg.phase[0] ? I18n::Tr(dg.phase)
-                                                                                                 : I18n::Tr("stash_starting")}});
-        PluginUi::StatusPill(pill.c_str(), ui::U32(pal.Success));
-    } else {
-        PluginUi::StatusPill(running ? I18n::Tr("stash_idle") : I18n::Tr("stash_bot_stopped"), ui::U32(pal.TextSecondary));
+    {
+        const bool runOn = dg.trigger && dg.trigger[0];
+        const std::string pill =
+            runOn ? I18n::TrF("stash_pill_run", {{"trigger", I18n::Tr(dg.trigger)},
+                                                 {"phase", dg.phase && dg.phase[0] ? I18n::Tr(dg.phase) : I18n::Tr("stash_starting")}})
+                  : std::string(running ? I18n::Tr("stash_idle") : I18n::Tr("stash_bot_stopped"));
+        ui::SameLineIfFits(PluginUi::ButtonWidth(pill.c_str()));   // a pill is a little narrower
+        PluginUi::StatusPill(pill.c_str(), ui::U32(runOn ? pal.Success : pal.TextSecondary));
     }
     if (v && !v->hostHasStashObjects) ui::HostNote(I18n::Tr("stash_objects_old_host"));
     ImGui::EndDisabled();
@@ -148,7 +144,6 @@ void FollowBotPlugin::DrawTabStash() {
 
     ImGui::BeginDisabled(!st.enabled);
 
-    // --- When ---------------------------------------------------------------------
     PluginUi::BeginCard("##stashWhen");
     Heading(ICON_FA_CLOCK, I18n::Tr("stash_when"), I18n::Tr("stash_when_help"));
     changed |= Check(I18n::Tr("stash_opportunistic"), "opportunistic", &st.opportunistic, I18n::Tr("stash_opportunistic_tip"));
@@ -187,7 +182,6 @@ void FollowBotPlugin::DrawTabStash() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Tabs ---------------------------------------------------------------------
     PluginUi::BeginCard("##stashTabs");
     Heading(ICON_FA_TABLE_LIST, I18n::Tr("stash_tabs"), I18n::Tr("stash_tabs_help"));
     int removeAt = -1;
@@ -213,7 +207,7 @@ void FollowBotPlugin::DrawTabStash() {
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1.0f);
             if (PluginUi::InputString("##tab", I18n::Tr("stash_tab_name_hint"), r.tab)) {
-                if (r.tab.size() > 64) r.tab.resize(64);
+                TruncateUtf8(r.tab, kTabNameMaxBytes);
                 changed = true;
             }
             ImGui::TableNextColumn();
@@ -227,7 +221,7 @@ void FollowBotPlugin::DrawTabStash() {
         st.routes.erase(st.routes.begin() + removeAt);
         changed = true;
     }
-    ImGui::BeginDisabled(st.routes.size() >= 64);
+    ImGui::BeginDisabled(st.routes.size() >= kStashRoutesMax);
     if (PluginUi::SubtleButton(ui::IconLabel(ICON_FA_PLUS, I18n::Tr("stash_add_route"), "addRoute").c_str())) {
         StashRoute r;
         r.category = ItemCategory::Currency;
@@ -248,7 +242,7 @@ void FollowBotPlugin::DrawTabStash() {
         const LabelColumn col({I18n::Tr("stash_default_tab")});
         col.Row(I18n::Tr("stash_default_tab"));
         if (PluginUi::InputString("##defaultTab", I18n::Tr("stash_open_tab"), st.defaultTab)) {
-            if (st.defaultTab.size() > 64) st.defaultTab.resize(64);
+            TruncateUtf8(st.defaultTab, kTabNameMaxBytes);
             changed = true;
         }
         Tip(I18n::Tr("stash_default_tab_tip"));
@@ -259,7 +253,6 @@ void FollowBotPlugin::DrawTabStash() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- What stays -------------------------------------------------------------
     PluginUi::BeginCard("##stashKeep");
     Heading(ICON_FA_LOCK, I18n::Tr("stash_keep"), I18n::Tr("stash_keep_help"));
     ImGui::TextUnformatted(I18n::Tr("stash_protected_cells"));
@@ -269,7 +262,7 @@ void FollowBotPlugin::DrawTabStash() {
         changed = true;
     }
     Tip(I18n::Tr("stash_clear_tip"));
-    ImGui::SameLine();
+    ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("stash_protect_now")));
     ImGui::BeginDisabled(!dg.backpackValid);
     if (PluginUi::SubtleButton(I18n::TrId("stash_protect_now"))) {
         for (int i = 0; i < kBackpackCells; ++i)
@@ -321,9 +314,8 @@ void FollowBotPlugin::DrawTabStash() {
         const float h = ImGui::GetTextLineHeight() * 4.0f + ImGui::GetStyle().FramePadding.y * 2.0f;
         if (PluginUi::InputStringMultiline("##keepNames", ui.keepBuf, ImVec2(-1.0f, h))) {
             std::vector<std::string> names = SplitList(ui.keepBuf);
-            if (names.size() > 512) names.resize(512);
-            for (auto& n : names)
-                if (n.size() > 256) n.resize(256);
+            if (names.size() > kKeepNameListMax) names.resize(kKeepNameListMax);
+            for (auto& n : names) TruncateUtf8(n, kKeepNameMaxBytes);
             st.keepNames = names;
             ui.keepApplied = std::move(names);
             ui.keepProfile = &prof;
@@ -333,7 +325,6 @@ void FollowBotPlugin::DrawTabStash() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Timing ---------------------------------------------------------------------
     PluginUi::BeginCard("##stashTiming");
     Heading(ICON_FA_STOPWATCH, I18n::Tr("stash_timing"), I18n::Tr("stash_timing_help"));
     {
@@ -366,7 +357,6 @@ void FollowBotPlugin::DrawTabStash() {
     ImGui::EndDisabled();   // !st.enabled
     ImGui::Spacing();
 
-    // --- Diagnostics ----------------------------------------------------------------
     if (PluginUi::BeginDiagnostics(I18n::Tr("stash_diag_tip"), "stashDiag")) {
         Hint(I18n::TrF("stash_diag_host", {{"names", YesNo365(v && v->hostHasControlNames)},
                                            {"tabs", YesNo365(v && v->hostHasStashTabs)},
@@ -422,7 +412,6 @@ void FollowBotPlugin::DrawTabStash() {
                      .c_str());
         }
 
-        // Tabs.
         ImGui::Spacing();
         if (dg.tabsStatus == -3) {
             Hint(I18n::Tr("stash_diag_tabs_unread"));
@@ -461,7 +450,6 @@ void FollowBotPlugin::DrawTabStash() {
             }
         }
 
-        // Plan.
         ImGui::Spacing();
         if (dg.planMs == 0) {
             Hint(I18n::Tr("stash_diag_no_plan"));
@@ -480,7 +468,6 @@ void FollowBotPlugin::DrawTabStash() {
             ImGui::Unindent();
         }
 
-        // The run.
         ImGui::Spacing();
         if (dg.trigger && dg.trigger[0]) {
             Hint(I18n::TrF("stash_diag_run", {{"trigger", I18n::Tr(dg.trigger)},

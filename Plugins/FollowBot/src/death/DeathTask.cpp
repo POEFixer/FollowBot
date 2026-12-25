@@ -86,10 +86,6 @@ constexpr int kMaxConfirms = 5;               // answers to one click on the res
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// Death tracking
-// ---------------------------------------------------------------------------
-
 void DeathTask::BeginDeath(BotContext& ctx) {
     const World& w = ctx.w;
     m_active = true;
@@ -97,6 +93,7 @@ void DeathTask::BeginDeath(BotContext& ctx) {
     m_inMap = w.gate.isMap;
     m_areaId = w.gate.areaId;
     m_nextTryMs = 0;
+    m_looked = false;
     m_tries = 0;
     m_clicks = 0;
     m_label.clear();
@@ -124,7 +121,6 @@ void DeathTask::OnRevived(BotContext& ctx, bool byTask) {
     }
     ++mem.deathsSession;
     if (m_inMap) ++mem.deathsMap;
-    mem.lastDeathMs = ctx.now;
     // Items given up as unreachable from where we were, stuck history and the
     // path all depend on the old position.
     mem.lootBlacklist.clear();
@@ -170,7 +166,7 @@ void DeathTask::Start(BotContext& ctx) {
     ctx.act.ReleaseAll();
     ctx.planner.Clear();
     if (!m_active) BeginDeath(ctx);
-    if (m_tries == 0) {
+    if (!m_looked) {
         const int jitter = s.respawnJitterMs > 0 ? ctx.act.Random().UniformInt(0, s.respawnJitterMs) : 0;
         m_nextTryMs = ctx.now + static_cast<uint64_t>(s.respawnDelayMs + jitter);
         if (s.autoRespawn)
@@ -267,6 +263,7 @@ TaskStatus DeathTask::Tick(BotContext& ctx) {
 
     // One try: find the button, judge it, click it. The tries never end: after maxRetries
     // they only get slower, for what blocks the respawn may pass (a boss fight, the party).
+    m_looked = true;
     ++m_tries;
     m_nextTryMs = ctx.now + death::RetryDelayMs(m_tries, s);
     const std::string tryNow = Num("%d", m_tries);
@@ -303,7 +300,7 @@ TaskStatus DeathTask::Tick(BotContext& ctx) {
     const uint64_t greyedMs = b.enabled ? 0 : ctx.now - m_greyedSinceMs;
     switch (death::DecideButton(b.enabled, death::JudgeButtonText(b.label), s.respawnElsewhere, greyedMs)) {
         case death::ButtonStep::WaitForParty:
-            // Greyed: nothing to click until it changes. Looked at again at the normal rate.
+            // Nothing to click until the button changes: looked at again at the normal rate, no try used up.
             m_tries = 0;
             m_nextTryMs = ctx.now + static_cast<uint64_t>(s.retryIntervalMs);
             ctx.report.detail = Tr("detail_death_wait_party");
@@ -339,15 +336,12 @@ TaskStatus DeathTask::Tick(BotContext& ctx) {
         m_nextTryMs = ctx.now;
         ctx.report.detail = Tr("detail_death_waiting_click");
     } else {
+        if (r == ActResult::Aborted) --m_tries;   // cut off by your own input: no try used up
         ctx.log.Add(LogCat::Death, TrF("log_death_click_not_sent", {{"try", tryText}, {"max", maxTries}, {"why", Tr(ActResultName(r))}}));
         ctx.report.detail = Tr("detail_death_click_not_sent");
     }
     return TaskStatus::Running;
 }
-
-// ---------------------------------------------------------------------------
-// Debug probe
-// ---------------------------------------------------------------------------
 
 std::vector<LocText> DeathTask::ProbeDeathScreen(BotContext& ctx) {
     std::vector<LocText> out;

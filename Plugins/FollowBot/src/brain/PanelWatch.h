@@ -6,7 +6,8 @@
 // real panel, and with no panel on screen it opens the game menu. So a grid the
 // bot's own Esc did not close - the game menu opened instead, or two presses
 // changed nothing - is ignored until it leaves the listing or moves, and the menu
-// that Esc opened is closed again.
+// that Esc opened is closed again. The menu a task's own Esc opened (its panel was
+// already gone) is closed the same way: the task does not run while the menu is up.
 #pragma once
 
 #include "../world/World.h"
@@ -27,6 +28,7 @@ struct PanelWatchInput {
     bool     botOwnsPanel = false;        // the stash task opened what is on screen
     bool     selfDead = false;            // no panel is timed: a respawn closes them
     uint64_t lastUserActivityMs = 0;      // 0 = none / not tracked
+    uint64_t taskEscMs = 0;               // a task's last Esc (BotMemory::lastTaskEscMs), 0 = none
 };
 
 class PanelWatch {
@@ -66,6 +68,7 @@ private:
     int      m_fruitless = 0;           // presses for m_atEsc that changed nothing
     bool     m_ownMenu = false;
     int      m_menuTries = 0;
+    uint64_t m_taskEscSeen = 0;         // the task's Esc a menu was already put down to: once per press
 };
 
 }  // namespace fb

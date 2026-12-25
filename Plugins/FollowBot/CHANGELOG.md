@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.8
+
+- Loot: an item behind a wall no longer makes the bot run back and forth without end, and one item it cannot reach no longer makes it skip the others.
+- Following: a leader the bot cannot walk to no longer holds up everything else. With the automatic leader, another player who comes into range no longer sends the bot through a portal.
+- Your own input: the bot no longer takes the mouse back while you hold a button or a key, also one you held before Start.
+- Stash: items for a tab that does not exist go into the tab you left open, never into the last tab the bot opened. After a pause the bot never Ctrl+clicks your items into another window you opened.
+- Stash: "Stash now" pressed twice runs once, a pause in the middle of a run is resumed, and the trip back to the map survives a slow loading screen.
+- Slow cursor speeds: pickups are counted, and other plugins no longer take the mouse in the middle of a click.
+- Skills: "Skip while its effect is running" works for flasks (needs POEFixer 426).
+- Getting unstuck works in every walking direction, small hitches solved earlier no longer add up, and sprint starts on long straight stretches.
+- Travel: touching the mouse uses up no try, and Stop and Start tries a failed portal or transition again.
+- Death: the bot waits when the game says to wait for the map owner.
+- The emergency /exit is finished once it has begun, or tried again.
+- Long tab, leader, character and profile names work in every alphabet, and the profile of your character stays in use through loading screens.
+- Hotkeys no longer fire while you type in the POEFixer menu or confirm them.
+- A settings file that cannot be read for a moment is no longer replaced by the defaults.
+- Stopped, the plugin no longer scans the inventories or watches the mouse and keyboard. The option "Keep last goal", which had no effect, is gone.
+
 ## 1.0.7
 
 - Repairs what broke with Path of Exile 2 1.0, and several functions that never worked.

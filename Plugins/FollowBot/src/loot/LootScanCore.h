@@ -1,7 +1,5 @@
-// LootScanCore.h - the pure core of the loot scanner (see LootScanner.h):
-// resolution cache, price memo, classification, filter decisions, backpack
-// fit and the Diagnostics snapshot. No SDK: the game is reached through
-// ILootHost. Included by LootScanner.cpp, PickupTask.cpp and the unit tests.
+// The pure core of the loot scanner (LootScanner.h). No SDK: the game is reached through ILootHost. Include
+// it where UpdateWith, Clear or NotePickedUp is called: their inline definitions are here.
 #pragma once
 
 #include "../common/Strings.h"
@@ -20,7 +18,7 @@ namespace lootcore {
 
 inline constexpr uint64_t kPassIntervalMs = 150;      // one pass at most this often
 inline constexpr uint64_t kRetryMs = 1000;            // an unreadable item is retried at most once a second
-inline constexpr int      kResolveBudget = 24;        // new items read per pass (a fresh area may hold 100+)
+inline constexpr int      kResolveBudget = 24;        // item reads per pass (a fresh area may hold 100+ new items)
 inline constexpr int      kNameTries = 3;             // reads before an item without a base name is accepted
 inline constexpr size_t   kCacheCap = 4096;
 inline constexpr uint64_t kPriceStaleMs = 600000;     // hosts without a price revision: re-read every 10 min
@@ -82,7 +80,6 @@ inline float UnitIn(RefCurrency c, float chaos, float divine, float exalt) {
 
 inline bool FiniteNonNegative(float v) { return std::isfinite(v) && v >= 0.f; }
 
-// Unique name, else base name, else the last part of the path.
 inline std::string DisplayName(const LootItemInfo& i) {
     if (!i.uniqueName.empty()) return i.uniqueName;
     if (!i.baseName.empty()) return i.baseName;
@@ -100,7 +97,6 @@ inline bool SamePathCI(std::string_view a, std::string_view b) {
     return true;
 }
 
-// A backpack stack of the same item with room left.
 inline bool HasStackRoom(const std::vector<BagItem>& bag, const std::string& path, int maxStack) {
     if (maxStack <= 1 || path.empty()) return false;
     for (const BagItem& b : bag)
@@ -108,10 +104,8 @@ inline bool HasStackRoom(const std::vector<BagItem>& bag, const std::string& pat
     return false;
 }
 
-// Whether the item can go into the backpack: gold needs no room, quest items
-// are always tried (the game may keep them apart), an unread backpack is
-// tried; else a stack with room or a free w x h rectangle that still leaves
-// minFreeCells free.
+// Gold needs no room, and quest items are always tried (the game may keep them apart); so is everything
+// while the backpack is unread. A new w x h rectangle must leave minFreeCells free, a stack with room not.
 inline bool FitsBackpack(const LootItemInfo& info, const Occupancy& occ, int freeCells, const InventoryState& inv,
                          int minFreeCells) {
     if (!NeedsBackpackSpace(info.category) || info.category == ItemCategory::Quest) return true;
@@ -134,11 +128,9 @@ inline LootCandidate& Slot(std::vector<LootCandidate>& v, size_t i) {
     return v.back();
 }
 
-// The price memo's key for an item priced by what it is (CanPriceByItem): its base by
-// the game path (one localized name can name two bases, e.g. two Korean runes), a
-// unique also by its unique name; a unique without a readable name is its own entry
-// (the host tells such uniques apart by their art). Items with the same key share one
-// host lookup.
+// The price memo's key for an item priced by identity (CanPriceByItem): the game path (one localized name can
+// name two bases, e.g. two Korean runes), for a unique also its name. A unique without a readable name is an
+// entry of its own: the host tells such uniques apart by their art.
 inline std::string ItemPriceKey(const LootItemInfo& info, bool unique) {
     std::string key;
     key.reserve(info.path.size() + info.uniqueName.size() + 16);
@@ -181,8 +173,6 @@ inline void LootScanner::Clear() {
     m_unresolved = 0;
     m_freeCells = kBackpackCells;
     m_freeCellsKnown = false;
-    m_priceLookups = 0;
-    m_resolves = 0;
 }
 
 inline void LootScanner::NotePickedUp(const LootItemInfo& info, uint64_t now) {
@@ -223,7 +213,7 @@ inline void LootScanner::UpdateWith(BotContext& ctx, ILootHost& host) {
         m_prices.clear();
         for (auto& kv : m_cache) kv.second.priceDone = false;
     }
-    // Settings changed: the name lists are folded again and every item is decided again.
+    // Settings changed: the new fingerprint makes every item be decided again.
     const uint64_t fp = FilterFingerprint(s);
     if (fp != m_settingsHash) {
         m_settingsHash = fp;
@@ -268,14 +258,13 @@ inline void LootScanner::UpdateWith(BotContext& ctx, ILootHost& host) {
         if (!ins.second && e.address != gi.address) e = Entry{};   // the id now names another entity
         e.address = gi.address;
 
-        // 1. Resolve the inner item once (retried at most once a second).
+        // 1. Resolve the inner item (a failed read is retried after kRetryMs).
         if (!e.resolved) {
             if (now < e.retryAtMs || resolveBudget <= 0) {
                 ++m_unresolved;
                 continue;
             }
             --resolveBudget;
-            ++m_resolves;
             ++e.tries;
             ResolvedItem r;
             const bool ok = gi.address != 0 && host.ResolveItem(gi.address, r) && !r.path.empty();
@@ -301,9 +290,7 @@ inline void LootScanner::UpdateWith(BotContext& ctx, ILootHost& host) {
             e.decidedFor = 0;
         }
 
-        // 2. Price (memoised per item, or per name on an older host, for the area;
-        // rationed per pass). A host that prices by item (POEFixer 371+) is right in
-        // every game language; the name lookup finds only English names.
+        // 2. Price: memoised for the area, rationed per pass, by item where the host can.
         const LootCategoryRule& rule = s.categories[static_cast<size_t>(e.info.category)];
         if (e.priceDone && e.priceRetryAtMs != 0 && now >= e.priceRetryAtMs) {
             e.priceDone = false;   // priced by name while the host could not read it: ask by item again
@@ -326,7 +313,6 @@ inline void LootScanner::UpdateWith(BotContext& ctx, ILootHost& host) {
                 auto it = m_prices.find(key);
                 if (it == m_prices.end() && priceBudget > 0) {
                     --priceBudget;
-                    ++m_priceLookups;
                     PriceQuote q;
                     PriceMemo m;
                     // By item first; an item the host could not read is asked by its name.
@@ -406,14 +392,12 @@ inline void LootScanner::UpdateWith(BotContext& ctx, ILootHost& host) {
         d->freeCells = m_freeCells;
         d->inventoryFull = ctx.mem.inventoryFull;
         d->priceMemo = m_prices.size();
-        d->priceRevision = m_priceRevision;
         d->currency = s.currency;
         for (const auto& kv : ctx.mem.lootBlacklist)
             if (now < kv.second) ++d->blacklisted;
         d->rows.reserve(m_all.size());
         for (const LootCandidate& c : m_all) {
             LootDiagRow r;
-            r.id = c.item.id;
             r.name = DisplayName(c.info);
             r.category = c.info.category;
             r.rarity = c.info.rarity;

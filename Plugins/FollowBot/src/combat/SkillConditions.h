@@ -1,11 +1,8 @@
 // SkillConditions.h - the pure half of the skill / flask rule engine (design
-// §5.10): every condition a rule can carry, one function per condition family,
-// target resolution and the whole-rule evaluation that returns the FIRST
-// failing condition as a short reason (the "why not firing" line). No SDK, no
-// input: SkillEngine.cpp feeds it the tick's facts and sends the press.
-//
-// Implemented in Targeting.cpp (the combat module's pure translation unit; the
-// project's file list is fixed) and tested by tests/test_combat.cpp.
+// §5.10): every condition a rule can carry, target resolution and the whole-rule
+// evaluation that returns the FIRST failing condition as a short reason (the "why
+// not firing" line). No SDK, no input: SkillEngine.cpp feeds it the tick's facts
+// and sends the press. Implemented in Targeting.cpp.
 //
 // Units: distances in grid cells, vitals in percent (0..100), times in ms.
 #pragma once
@@ -22,12 +19,12 @@
 
 namespace fb {
 
-// Presses up to this long are sent at once (the actuator blocks for them);
+// Presses up to this long (ms) are sent at once (the actuator blocks for them);
 // longer holds and channels are tracked across ticks instead.
 inline constexpr int kBlockingPressMaxMs = 120;
-// Cluster radius of the DensestCluster mode (design: 12 cells).
+// Cluster radius of the DensestCluster mode (cells).
 inline constexpr float kClusterRadius = 12.f;
-// Movement rules aim this far ahead on the path (design: 25 cells).
+// Movement rules aim this far ahead on the path.
 inline constexpr float kMovementAheadCells = 25.f;
 // Read-on-request data older than this does not count (ms).
 inline constexpr uint64_t kSkillsMaxAgeMs = 1000;
@@ -37,19 +34,18 @@ inline constexpr uint64_t kBeltMaxAgeMs = 1000;
 
 inline bool IsMouseButtonVk(int vk) { return vk == 0x01 || vk == 0x02 || vk == 0x04 || vk == 0x05 || vk == 0x06; }
 
-const char* RarityName(int rarity);   // a key: "normal", "magic", "rare", "unique" (lower case)
+const char* RarityName(int rarity);   // the key of the lower-case name (rarity_lower_*)
 
 // Trimmed, ASCII case-insensitive name equality (buff / skill ids); empty never matches.
 bool NameEquals(std::string_view a, std::string_view b);
 
 // A live buff name against a buff name the user saved: NameEquals, or the live
-// name + "_79" equals the saved one (POEFixer 375 and older showed every buff
-// name with that stray ending; 376 shows the plain id). Buffs only, never skills.
+// name + "_79" equals the saved one. POEFixer 375 and older showed every buff name
+// with that stray ending, and saved rules still hold it. Buffs only, never skills.
 bool BuffNameEquals(std::string_view live, std::string_view saved);
 
-// --- moving / standing still -------------------------------------------------
-// From the character's recent positions (one sample per tick) and its action
-// flags (0x1080 = running, Actor action flags).
+// Moving or standing still, from the character's recent positions (one sample per
+// tick) and its action flags (0x1080 = running, Actor action flags).
 class MotionTracker {
 public:
     static constexpr uint32_t kRunFlags = 0x1080;
@@ -79,16 +75,14 @@ private:
     uint32_t m_area = 0;
 };
 
-// --- belt ----------------------------------------------------------------------
 // The belt as 0..1 = flask slots, 2..4 = charm slots 0..2. A rule can only use a
 // flask slot (the game uses charms by itself); one saved for a charm never fires.
 inline constexpr int kBeltSlots = 5;
 inline bool IsCharmSlot(int beltIndex) { return beltIndex >= 2 && beltIndex < kBeltSlots; }
 int BeltIndexOf(const FlaskInfo& f);
 const FlaskInfo* FindBeltSlot(const std::vector<FlaskInfo>& belt, int beltIndex);
-const char* BeltSlotName(int beltIndex);   // a key: "Flask 1" .. "Charm 3", "not checked" for -1
+const char* BeltSlotName(int beltIndex);   // a key: belt_flask_1 .. belt_charm_3, else belt_not_checked
 
-// --- what a rule aims at -----------------------------------------------------------
 enum class AimKind : uint8_t { None = 0, Monster, Leader, Self, PathAhead };
 
 // Flask: none. Movement: the path ahead. Self / LeaderBuff: the player / the
@@ -107,7 +101,6 @@ struct Reason {
     LocText text;
     void Set(LocText t) { text = std::move(t); }
     void Clear() { text.clear(); }
-    bool Empty() const { return text.empty(); }
 };
 
 // Everything the conditions read, gathered once per tick.
@@ -211,7 +204,7 @@ struct RuleTarget {
     Vec2    screen;           // aim point in client px (needsCursor)
 };
 
-// --- one function per condition family (true = holds; else `why` says why) ----
+// One function per condition family: true = it holds, else `why` says why.
 bool CheckKey(const SkillRule& r, const CombatFacts& f, Reason& why);
 bool CheckCombatMode(const SkillRule& r, const CombatFacts& f, Reason& why);    // Passive, leader too far
 bool CheckCombatState(const SkillRule& r, const CombatFacts& f, Reason& why);   // in / out of combat

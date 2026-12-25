@@ -1,4 +1,4 @@
-// FollowBot.cpp - lifecycle, hotkeys, the bot worker and the plugin info.
+// FollowBot.cpp - settings file, lifecycle, hotkeys, the bot worker and the plugin info.
 // FB_TESTS_EXCLUDE: plugin entry (PluginSDK + ImGui); not built into tests/.
 #include "FollowBotPlugin.h"
 #include "lang_en.generated.h"
@@ -19,6 +19,13 @@ using namespace fb;
 namespace {
 constexpr uint64_t kHeartbeatTimeoutMs = 500;
 constexpr uint64_t kFaultBackoffMs = 1000;
+constexpr uint64_t kUiSeenMs = 1000;   // a tab not drawn for this long is closed
+
+// A stamp of the render thread; it may be newer than this tick's `now`.
+bool SeenLately(const std::atomic<uint64_t>& stampMs, uint64_t now) {
+    const uint64_t at = stampMs.load();
+    return at != 0 && ElapsedMs(now, at) <= kUiSeenMs;
+}
 }  // namespace
 
 const char* fb::EnglishText(const char* key) {
@@ -47,53 +54,72 @@ bool FollowBotPlugin::WantsOverlay() const {
     return d.overlay || (d.statusWindow && (m_running.load() || m_debugActive.load()));
 }
 
-// ---------------------------------------------------------------------------
-// Settings
-// ---------------------------------------------------------------------------
-
 void FollowBotPlugin::EnsureLoaded() {
     if (m_loaded) return;
     const std::filesystem::path dir = DirectoryPath();
     if (dir.empty()) return;
-    const io::LoadStatus st = LoadSettingsFile(SettingsFilePath(dir), m_settings);
-    m_saveGuard.OnLoad(st);
+    NoteLoad(LoadSettingsFile(SettingsFilePath(dir), m_settings));
+    if (m_saveGuard.Reason() == io::LoadStatus::Unreadable)
+        ctx()->Log.Warn("Follow Bot: config/settings.json could not be read - running on defaults without "
+                        "overwriting it; it is read again every second");
+    m_loaded = true;
+}
+
+void FollowBotPlugin::NoteLoad(io::LoadStatus st) {
+    m_saveGuard.OnLoad(st, NowMs());
     if (st == io::LoadStatus::Corrupt)
         ctx()->Log.Warn("Follow Bot: config/settings.json is not valid JSON - kept as settings.json.corrupt; running on "
                         "defaults, nothing is saved until a setting is changed");
-    else if (st == io::LoadStatus::Unreadable)
-        ctx()->Log.Warn("Follow Bot: config/settings.json could not be read - running on defaults without "
-                        "overwriting it; it is read again later");
-    m_log.SetFileSink(dir / "logs", m_settings.global.debug.logToFile);
-    m_loaded = true;
 }
 
 void FollowBotPlugin::RetrySettingsLoad() {
     Settings fresh;
     const io::LoadStatus st = LoadSettingsFile(SettingsFilePath(DirectoryPath()), fresh);
-    if (st == io::LoadStatus::Unreadable) return;
+    NoteLoad(st);
     if (st == io::LoadStatus::Loaded) {
         m_settings = std::move(fresh);
-        PushSettings();
+        m_dirty = false;   // what was changed on the defaults meanwhile is replaced (the header says so)
+        ApplySettings();
         ctx()->Log.Info("Follow Bot: config/settings.json could be read now - its settings are in use");
+    } else if (m_dirty) {
+        m_saveGuard.OnUserChange();   // Corrupt, its copy kept: the change made meanwhile may be saved
     }
-    m_saveGuard.OnLoad(st);
 }
 
+// The host calls this every minute, when the plugin is turned off and at exit; the tab after a change.
 void FollowBotPlugin::SaveSettings() {
     if (!m_loaded) return;
     if (m_saveGuard.ShouldRetryLoad()) RetrySettingsLoad();
-    if (m_saveGuard.MayWrite() && SaveSettingsFile(SettingsFilePath(DirectoryPath()), m_settings)) m_dirty = false;
+    if (!m_dirty) return;   // nothing changed since the last write (every edit goes through MarkDirty)
+    const std::filesystem::path file = SettingsFilePath(DirectoryPath());
+    if (m_saveGuard.MayMoveAside() && io::MoveAside(file)) {
+        m_saveGuard.OnMovedAside();
+        ctx()->Log.Warn("Follow Bot: config/settings.json still cannot be read - kept as settings.json.unreadable, the "
+                        "settings changed meanwhile are saved in a new file");
+    }
+    if (!m_saveGuard.MayWrite()) return;
+    const bool saved = SaveSettingsFile(file, m_settings);
+    if (saved) m_dirty = false;
+    if (!m_saveGuard.OnWrite(saved, NowMs())) return;
+    if (saved) ctx()->Log.Info("Follow Bot: config/settings.json is saved again");
+    else ctx()->Log.Warn("Follow Bot: config/settings.json could not be written - it is tried again");
+}
+
+// Every frame of the settings tab, and in game while the file could not be read: the next try when it is due.
+void FollowBotPlugin::TickSettingsFile() {
+    if ((m_dirty || m_saveGuard.ShouldRetryLoad()) && m_saveGuard.TryDue(NowMs())) SaveSettings();
 }
 
 void FollowBotPlugin::MarkDirty() {
     m_dirty = true;
     m_saveGuard.OnUserChange();
     Clamp(m_settings);
-    m_log.SetFileSink(DirectoryPath() / "logs", m_settings.global.debug.logToFile);
-    PushSettings();
+    ApplySettings();
 }
 
-void FollowBotPlugin::PushSettings() {
+// Puts m_settings in force: the decision log's file and the worker's copy.
+void FollowBotPlugin::ApplySettings() {
+    m_log.SetFileSink(DirectoryPath() / "logs", m_settings.global.debug.logToFile);
     auto copy = std::make_shared<const Settings>(m_settings);
     std::lock_guard<std::mutex> lock(m_settingsMu);
     m_sharedSettings = std::move(copy);
@@ -108,10 +134,6 @@ void FollowBotPlugin::OnKeyBound(int vk) {
     m_waitReleaseVk = vk;
     MarkDirty();
 }
-
-// ---------------------------------------------------------------------------
-// Enable / disable
-// ---------------------------------------------------------------------------
 
 void FollowBotPlugin::OnEnable(bool) {
     if (!HostCompatible()) {
@@ -130,8 +152,7 @@ void FollowBotPlugin::OnEnable(bool) {
     };
     m_act.SetLog(&m_log);
     m_act.SetAbortCheck([this] { return !InputAllowed(); });
-    PushSettings();
-    if (m_settings.global.safety.userActivityPause) m_activity.Start();
+    ApplySettings();
     StartWorker();
 
     auto& events = const_cast<PluginSDK::EventsService&>(ctx()->Events);
@@ -140,6 +161,7 @@ void FollowBotPlugin::OnEnable(bool) {
             FrameTick();
         } catch (...) {
             m_running = false;
+            m_paused = false;
         }
     });
     m_enabled = true;
@@ -177,23 +199,22 @@ void FollowBotPlugin::StopWorker() {
     if (m_worker.joinable()) m_worker.join();
 }
 
-// ---------------------------------------------------------------------------
-// Commands
-// ---------------------------------------------------------------------------
-
 void FollowBotPlugin::StartBot() {
     if (m_running.load()) return;
+    m_debugWalkKind = -1;   // a walk asked for and not taken yet: the bot follows from here
     m_paused = false;
     {
         std::lock_guard<std::mutex> lock(m_msgMu);
         m_stopMessage.clear();
     }
+    m_startCount.fetch_add(1);
     m_running = true;
     ctx()->Log.Info("Follow Bot started");
 }
 
 void FollowBotPlugin::StopBot() {
     if (!m_running.exchange(false)) return;
+    m_paused = false;   // means nothing while stopped, and would hold a debug walk
     ctx()->Log.Info("Follow Bot stopped");
 }
 
@@ -204,10 +225,13 @@ void FollowBotPlugin::RequestDebugWalk(InteractKind kind, bool click) {
     m_debugWalkKind = static_cast<int>(kind);
 }
 
-// ---------------------------------------------------------------------------
-// Render thread, every frame: hotkeys + heartbeat
-// ---------------------------------------------------------------------------
+void FollowBotPlugin::NoteUiDrawn(bool showsSkills) {
+    const uint64_t now = NowMs();
+    m_uiSeenMs = now;
+    if (showsSkills) m_uiWantsSkillsMs = now;
+}
 
+// Render thread, every frame.
 void FollowBotPlugin::FrameTick() {
     if (!HostCompatible()) return;
     const uint64_t now = NowMs();
@@ -217,8 +241,11 @@ void FollowBotPlugin::FrameTick() {
         m_activityPauseMs = sf.userActivityPause ? sf.userActivityPauseMs : 0;
     }
     m_heartbeatMs = now;
-    // The user-activity hook runs only while its option is on.
-    const bool wantHook = m_settings.global.safety.userActivityPause;
+    if (m_saveGuard.ShouldRetryLoad()) TickSettingsFile();
+    // The user-activity hook runs only while its option is on and there is something to pause: every
+    // mouse move and key press of the PC goes through it.
+    const bool wantHook = m_settings.global.safety.userActivityPause &&
+                          (m_running.load() || m_debugActive.load() || m_debugWalkKind.load() >= 0);
     if (wantHook != m_activity.Running()) {
         if (wantHook) m_activity.Start();
         else m_activity.Stop();
@@ -227,49 +254,57 @@ void FollowBotPlugin::FrameTick() {
     UpdateHotkeys(now);
 }
 
+// A text field of the POEFixer menu (any tab) has the keyboard. Asked in OnFrame, where another
+// ImGui context may be current.
+bool FollowBotPlugin::TypingInMenu() const {
+    if (!m_menuContext || !m_menuVisible.load()) return false;   // a hidden menu keeps its last answer
+    ImGuiContext* const current = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(m_menuContext);
+    const bool typing = ImGui::GetIO().WantTextInput;
+    ImGui::SetCurrentContext(current);
+    return typing;
+}
+
 void FollowBotPlugin::UpdateHotkeys(uint64_t now) {
     const HotkeySettings& hk = m_settings.global.hotkeys;
     const bool front = ctx()->Game.IsForeground();   // the game or the overlay
-    const bool capturing = PluginUi::IsCapturingHotkey();
-    const HotkeyPoll poll = HotkeyPoll::Read(front && !capturing, m_waitReleaseVk);
+    // The keys go to the menu: one is being bound or text is typed.
+    const bool forMenu = PluginUi::IsCapturingHotkey() || TypingInMenu();
+    const HotkeyPoll poll = HotkeyPoll::Read(front && !forMenu, m_waitReleaseVk);
     const int keys[4] = {hk.startStop, hk.pause, hk.holdOverride, hk.stashNow};
     bool now4[4];
     for (int i = 0; i < 4; ++i) now4[i] = poll.Down(keys[i]);
-    // A debug walk runs while the bot is stopped: Start / Stop and Pause end the
-    // walk (never start the full bot over it).
+    // A debug walk runs while the bot is stopped: Start / Stop and Pause end it and never start the full bot over it.
     const bool debugWalk = m_debugActive.load() || m_debugWalkKind.load() >= 0;
     if (now4[0] && !m_keyPrev[0]) {
         if (m_running.load()) StopBot();
         else if (debugWalk) CancelDebugWalk();
-        else StartBot();
+        else {
+            StartBot();
+            m_activity.NoteNow();   // the hook was not there yet: your key press counts like any other
+        }
     }
     if (now4[1] && !m_keyPrev[1]) {
         if (m_running.load()) TogglePause();
         else if (debugWalk) CancelDebugWalk();
     }
     // Hold-to-override: held = hold still; resume overrideResumeMs after release.
-    const bool overrideNow = keys[2] != 0 && front && !capturing && win::IsKeyDown(keys[2]);
+    const bool overrideNow = keys[2] != 0 && front && !forMenu && win::IsKeyDown(keys[2]);
     if (!overrideNow && m_overrideHeld.load()) m_overrideReleasedMs = now;
     m_overrideHeld = overrideNow;
     if (now4[3] && !m_keyPrev[3] && m_running.load()) RequestStashNow();
-    for (int i = 0; i < 4; ++i) m_keyPrev[i] = now4[i];
+    // A key still held from the menu is no press.
+    for (int i = 0; i < 4; ++i) m_keyPrev[i] = now4[i] || forMenu;
 }
-
-// ---------------------------------------------------------------------------
-// Worker
-// ---------------------------------------------------------------------------
 
 bool FollowBotPlugin::InputAllowed() const {
     if (m_workerStop.load()) return false;
     if (!m_running.load() && !m_debugActive.load()) return false;
     if (m_paused.load() || m_overrideHeld.load()) return false;
-    // The POEFixer menu opened (INSERT leaves the game in front): a click already
-    // under way must not land on an ImGui control under the cursor (the overlay
-    // forwards the button it sees, injected ones included). Every menu-open tick
-    // is a MenuVisible hold anyway.
+    // The POEFixer menu opened, which leaves the game in front: a click already under way must not land on an
+    // ImGui control under the cursor (the overlay takes injected buttons too).
     if (m_menuVisible.load()) return false;
-    // You just used the mouse or keyboard: a running trajectory or dwell stops now
-    // (the UserActivity gate holds from the next tick).
+    // The user just acted: a running trajectory or dwell stops now, the UserActivity gate holds from the next tick.
     const int pauseMs = m_activityPauseMs.load();
     const uint64_t activity = m_activity.LastActivityMs();
     if (pauseMs > 0 && activity > m_overrideReleasedMs.load() && ElapsedMs(NowMs(), activity) < static_cast<uint64_t>(pauseMs)) return false;
@@ -290,19 +325,16 @@ std::shared_ptr<const BotView> FollowBotPlugin::LatestView() const {
 void FollowBotPlugin::WorkerLoop() {
     while (!m_workerStop.load()) {
         auto settings = WorkerSettings();
-        // Stopped (and no debug walk): read the game at 10 Hz for the settings tabs only.
+        // Stopped (and no debug walk): 10 Hz, for the settings tabs and to know where the leader went.
         const bool active = m_running.load() || m_debugActive.load() || m_debugWalkKind.load() >= 0;
         const int tickMs = !active ? 100 : (settings ? settings->global.tickMs : 16);
-        // The beat before the clock: a beat the render thread stores between the
-        // two reads must not lie in the future (`now - beat` would wrap around and
-        // read as a frozen host, releasing every held key mid-action).
         const uint64_t beat = m_heartbeatMs.load();
         const uint64_t now = NowMs();
         if (beat == 0 || ElapsedMs(now, beat) > kHeartbeatTimeoutMs) {
-            // The overlay host froze or the plugin is being unloaded: hands off.
+            // The overlay host froze: hands off.
             if (!m_idleReleased) {
                 m_act.ReleaseAll();
-                m_idleReleased = true;
+                m_idleReleased = m_act.AllReleased();
             }
             ::Sleep(50);
             continue;
@@ -324,7 +356,7 @@ void FollowBotPlugin::WorkerLoop() {
     m_act.ReleaseAll();
 }
 
-// Layer 1: SEH (no C++ objects with destructors in this frame).
+// SEH needs a frame without C++ objects that have destructors: TickGuarded catches the C++ exceptions.
 int FollowBotPlugin::TickSEH(FollowBotPlugin* self) {
     __try {
         return self->TickGuarded();
@@ -333,7 +365,6 @@ int FollowBotPlugin::TickSEH(FollowBotPlugin* self) {
     }
 }
 
-// Layer 2: C++ exceptions.
 int FollowBotPlugin::TickGuarded() {
     try {
         Tick();
@@ -343,7 +374,6 @@ int FollowBotPlugin::TickGuarded() {
     }
 }
 
-// Layer 3: the work.
 void FollowBotPlugin::Tick() {
     const std::shared_ptr<const Settings> sp = WorkerSettings();
     if (!sp) return;
@@ -351,13 +381,13 @@ void FollowBotPlugin::Tick() {
     const uint64_t now = NowMs();
 
     // Profile in use: auto-selected by the character name of the last tick.
-    m_profileIndex = ResolveProfileIndex(s, m_world.self.name);
+    const std::string character = std::move(m_world.self.name);   // Build starts from an empty World
+    m_profileIndex = ResolveProfileIndex(s, character);
     if (m_profileIndex < 0 || m_profileIndex >= static_cast<int>(s.profiles.size())) m_profileIndex = 0;
     const Profile& p = s.profiles[static_cast<size_t>(m_profileIndex)];
 
-    // Configure the machinery when the settings or the profile changed.
-    if (m_configuredFor != sp.get() || m_configuredProfile != m_profileIndex) {
-        m_configuredFor = sp.get();
+    if (m_configuredFor != sp || m_configuredProfile != m_profileIndex) {
+        m_configuredFor = sp;
         m_configuredProfile = m_profileIndex;
         ActuatorConfig ac;
         ac.gateMinMs = s.global.human.actionMinIntervalMs;
@@ -406,22 +436,28 @@ void FollowBotPlugin::Tick() {
         m_stuck.Configure(sc);
     }
 
-    // World.
     BuildParams bp;
     bp.leader.name = CharacterName(p.follow.leaderName);
     bp.leader.caseInsensitive = p.follow.leaderCaseInsensitive;
     bp.leader.autoPick = p.follow.leaderAuto;
+    bp.leader.pickHoldMs = p.follow.reacquireMs;
     bp.leader.vanishRadius = p.travel.vanishRadius;
     bp.leader.outOfRangeCells = p.travel.outOfRangeCells;
     bp.botActive = m_running.load() || m_debugActive.load() || m_debugWalkKind.load() >= 0;
     bp.guildStash = p.stash.target == StashTarget::Guild;
+    bp.details = bp.botActive || SeenLately(m_uiSeenMs, now) || m_job.load() != 0;
     WorldRequests req = m_req;
-    if (m_uiWantsSkills.load()) {
+    if (SeenLately(m_uiWantsSkillsMs, now)) {
         req.skills = true;
         req.selfBuffs = true;
         req.leaderBuffs = true;
     }
     m_builder.Build(m_world, req, bp, now);
+    // Another character than before, with another profile: nothing is decided with this one, the next tick takes his.
+    if (m_world.self.name != character && ResolveProfileIndex(s, m_world.self.name) != m_profileIndex) {
+        m_builder.ForgetLeader();
+        return;
+    }
     m_planner.SetGrid(m_world.nav);
     m_act.SetGameWindow(reinterpret_cast<HWND>(m_world.gate.gameWindow));
     if (m_world.gate.areaId != m_lastHostArea && m_world.gate.inGame) {
@@ -440,10 +476,11 @@ void FollowBotPlugin::Tick() {
     bc.now = now;
     bc.cursorBusy = m_act.CursorBusyByOther();
 
-    // Start / stop transitions.
     const bool running = m_running.load();
-    if (running != m_wasRunning) {
+    const int starts = m_startCount.load();
+    if (running != m_wasRunning || (running && starts != m_startSeen)) {
         m_wasRunning = running;
+        m_startSeen = starts;
         if (running) {
             m_brain.OnStart(bc);
             m_stashSeen = m_stashNowCount.load();
@@ -476,6 +513,7 @@ void FollowBotPlugin::Tick() {
     m_brain.Tick(bc, in, out);
     m_debugActive = m_brain.DebugWalkActive();
     if (out.stopBot && m_running.exchange(false)) {
+        m_paused = false;
         const LocText why = out.stopReason.empty() ? Tr("gate_stopped") : out.stopReason;
         m_log.Add(LogCat::General, TrF("log_bot_stopped", {{"why", why}}));
         {
@@ -492,7 +530,6 @@ void FollowBotPlugin::Tick() {
     const Job job = static_cast<Job>(m_job.exchange(0));
     if (job != Job::None) RunJob(job, bc);
 
-    // Publish.
     auto v = std::make_shared<BotView>();
     m_brain.FillView(*v, bc);
     v->running = m_running.load();
@@ -507,10 +544,6 @@ void FollowBotPlugin::Tick() {
     Publish(std::move(v));
 }
 
-// ---------------------------------------------------------------------------
-// Factory exports + plugin info
-// ---------------------------------------------------------------------------
-
 extern "C" PLUGIN_API PluginSDK::Plugin* CreatePlugin() { return new FollowBotPlugin(); }
 extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* p) { delete p; }
 
@@ -518,6 +551,6 @@ extern "C" PLUGIN_API void DestroyPlugin(PluginSDK::Plugin* p) { delete p; }
 POEFIXER_PLUGIN_INFO(
     "FollowBot",
     "Follow Bot",
-    "1.0.7",
+    "1.0.8",
     "POEFixer",
     "A follower that keeps up with your leader through areas and portals, fights, loots and stashes by your rules, and recovers from getting stuck.")

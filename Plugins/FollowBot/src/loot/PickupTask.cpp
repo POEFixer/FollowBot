@@ -1,5 +1,3 @@
-// PickupTask.cpp - see PickupTask.h. Pure (no SDK): the game is reached
-// through the scanner's host and BotContext.
 #include "PickupTask.h"
 
 #include "../common/BotLog.h"
@@ -7,7 +5,7 @@
 #include "../move/Mover.h"
 #include "LootScanCore.h"
 
-#include <cstdio>
+#include <string_view>
 
 namespace fb {
 
@@ -34,14 +32,9 @@ bool EnemiesNear(const World& w, const LootSettings& s, const Vec2& at) {
 
 }  // namespace
 
-// ---------------------------------------------------------------------------
-// VanishWatch
-// ---------------------------------------------------------------------------
-
 void VanishWatch::Start(uint64_t clickMs, float distToItem, int waitMs, int movingWaitMs) {
     const uint64_t wait = static_cast<uint64_t>(waitMs > 0 ? waitMs : 0);
     const uint64_t moving = static_cast<uint64_t>(movingWaitMs > waitMs ? movingWaitMs : waitMs);
-    m_clickMs = clickMs;
     m_deadlineMs = clickMs + wait;
     m_capMs = clickMs + moving;
     m_lastApproachMs = 0;
@@ -66,16 +59,15 @@ VanishWatch::Result VanishWatch::Update(uint64_t now, bool present, bool listEmp
     return now > m_deadlineMs ? Result::TimedOut : Result::Pending;
 }
 
-// ---------------------------------------------------------------------------
-// PickupTask
-// ---------------------------------------------------------------------------
-
 void PickupTask::TrackArea(BotContext& ctx) {
     if (!m_haveArea || ctx.w.gate.areaCounter != m_area) {
         m_area = ctx.w.gate.areaCounter;
         m_haveArea = true;
         m_attempts.clear();   // entity ids are per area
         m_cooldownUntilMs = 0;
+        m_click.Abort(ctx);   // and so is the item: missing here is not picked up
+        m_phase = Phase::Choose;
+        m_targetId = 0;
     }
     if (ctx.mem.startedMs != m_startedSession) {   // the bot (re)started: BotMemory was reset
         m_startedSession = ctx.mem.startedMs;
@@ -162,15 +154,29 @@ const LootCandidate* PickupTask::ChooseTarget(const BotContext& ctx, bool* anyNo
 bool PickupTask::StillWanted(const BotContext& ctx) const {
     const World& w = ctx.w;
     const LootSettings& s = ctx.p.loot;
-    for (const LootCandidate& c : m_scanner.Candidates()) {
+    const GroundItem* gi = FindItem(w, m_targetId);
+    if (!gi || ctx.mem.IsBlacklisted(m_targetId, ctx.now)) return false;
+    // The scan radius decides what to start, not when to give up: the way round a wall may
+    // lead farther from the item than that. The scan then does not list it, and the last
+    // decision about it stands.
+    for (const LootCandidate& c : m_scanner.All()) {
         if (c.item.id != m_targetId) continue;
-        if (!c.fits || ctx.mem.IsBlacklisted(c.item.id, ctx.now)) return false;
-        if (w.leader.configured && w.leader.visible &&
-            Dist(c.item.grid, w.leader.info.grid) > s.maxLeaderDistance + s.preemptLeaderExtra)
-            return false;
-        return !EnemiesNear(w, s, c.item.grid);
+        if (!c.decision.pick || !c.fits) return false;
+        break;
     }
-    return false;
+    if (w.leader.configured && w.leader.visible &&
+        Dist(gi->grid, w.leader.info.grid) > s.maxLeaderDistance + s.preemptLeaderExtra)
+        return false;
+    return !EnemiesNear(w, s, gi->grid);
+}
+
+bool PickupTask::OnALongWay(const BotContext& ctx) const {
+    if (m_phase != Phase::Click || m_click.CurrentPhase() != WorldClick::Phase::Approach) return false;
+    const GroundItem* gi = FindItem(ctx.w, m_targetId);
+    if (!gi) return false;
+    const LeaderState& leader = ctx.w.leader;
+    return !leader.configured ||
+           (leader.visible && Dist(gi->grid, leader.info.grid) <= ctx.p.loot.maxLeaderDistance);
 }
 
 bool PickupTask::WantsToStart(BotContext& ctx) {
@@ -220,6 +226,7 @@ void PickupTask::BeginTarget(BotContext& ctx, const LootCandidate& c) {
     m_targetItem = c.item;
     m_targetInfo = c.info;
     m_targetName = lootcore::DisplayName(c.info);
+    m_targetSinceMs = ctx.now;
     WorldClickTarget t;
     t.id = c.item.id;
     t.grid = c.item.grid;
@@ -290,9 +297,21 @@ TaskStatus PickupTask::Tick(BotContext& ctx) {
     UpdateFullFlag(ctx);
     AddMarkers(ctx, m_targetId);
 
-    if (const char* why = PreemptReason(ctx)) return Finish(ctx, TaskStatus::Failed, why, kPreemptCooldownMs);
-    if (ctx.now - m_startMs >= static_cast<uint64_t>(s.maxContinuousMs))
+    // A way too long for the leader distance or for the time of one run counts against the
+    // item, or the same walk would begin again as soon as Follow is back beside the leader.
+    if (const char* why = PreemptReason(ctx)) {
+        if (std::string_view(why) == Key("loot_preempt_leader_far") && OnALongWay(ctx))
+            AttemptFailed(ctx, Key("loot_attempt_way_too_long"));
+        return Finish(ctx, TaskStatus::Failed, why, kPreemptCooldownMs);
+    }
+    const uint64_t limit = static_cast<uint64_t>(s.maxContinuousMs);
+    // Not while a click waits for its result (vanishWaitMs / vanishWaitMovingMs end that): the item would neither
+    // be counted nor use up an attempt.
+    if (m_phase != Phase::WaitVanish && ctx.now - m_startMs >= limit) {
+        // Not the last item of a long spell: most of the time went to this one.
+        if (ctx.now - m_targetSinceMs >= limit / 2 && OnALongWay(ctx)) AttemptFailed(ctx, Key("loot_attempt_way_too_long"));
         return Finish(ctx, TaskStatus::Done, Key("loot_status_time_limit"), s.yieldCooldownMs);
+    }
     for (int step = 0; step < 2; ++step) {   // Choose may hand over to Click in the same tick
         switch (m_phase) {
             case Phase::Choose: {
@@ -338,7 +357,8 @@ TaskStatus PickupTask::Tick(BotContext& ctx) {
                                                                                 : Key("loot_status_clicking"));
                 const WorldClickStatus st = m_click.Tick(ctx);
                 if (st == WorldClickStatus::Clicked) {
-                    m_vanish.Start(ctx.now, Dist(w.self.grid, gi->grid), s.vanishWaitMs, s.vanishWaitMovingMs);
+                    m_clickDist = Dist(w.self.grid, gi->grid);
+                    m_vanishRuns = false;   // the wait begins after this tick, which lasted as long as the click
                     m_phase = Phase::WaitVanish;
                     SetStatus(Key("loot_status_waiting"));
                     return TaskStatus::Running;
@@ -359,6 +379,10 @@ TaskStatus PickupTask::Tick(BotContext& ctx) {
                 return TaskStatus::Running;
             }
             case Phase::WaitVanish: {
+                if (!m_vanishRuns) {
+                    m_vanish.Start(ctx.now, m_clickDist, s.vanishWaitMs, s.vanishWaitMovingMs);
+                    m_vanishRuns = true;
+                }
                 const GroundItem* gi = FindItem(w, m_targetId);
                 const float dist = gi ? Dist(w.self.grid, gi->grid) : 0.f;
                 ctx.report.hasTarget = true;

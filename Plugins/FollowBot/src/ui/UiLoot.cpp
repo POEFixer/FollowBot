@@ -1,17 +1,15 @@
-// UiLoot.cpp - the Loot tab: what the bot picks up (categories, name lists,
-// value), where and when (constraints), how (pickup timing), and the live
-// Diagnostics list of nearby items with each decision and its reason.
+// The Loot tab, with the live list of nearby items, each with its decision and the reason.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
 #include "../common/Clock.h"
 #include "../common/Strings.h"
 #include "../loot/LootCategories.h"
+#include "SliderPush.h"
 #include "Tabs.h"
 
 #include <algorithm>
 #include <cfloat>
-#include <cstdio>
 
 using namespace fb;
 using PluginUi::Check;
@@ -30,8 +28,7 @@ const char* RarityShort(int r) {
     return I18n::Tr("common_none");
 }
 
-// One entry per line (names may contain commas), trimmed, empty lines dropped,
-// capped like the settings file.
+// One entry per line (names may contain commas), capped like the settings file.
 std::vector<std::string> SplitLines(const std::string& text) {
     std::vector<std::string> out;
     size_t start = 0;
@@ -39,7 +36,7 @@ std::vector<std::string> SplitLines(const std::string& text) {
         if (i == text.size() || text[i] == '\n') {
             std::string t = Trim(std::string_view(text).substr(start, i - start));
             if (!t.empty()) {
-                if (t.size() > kLootNameMaxLen) t.resize(kLootNameMaxLen);
+                TruncateUtf8(t, kLootNameMaxLen);
                 out.push_back(std::move(t));
                 if (out.size() >= kLootNameListMax) break;
             }
@@ -49,10 +46,9 @@ std::vector<std::string> SplitLines(const std::string& text) {
     return out;
 }
 
-// A multi-line name list editor. The text buffer is kept while the field is
-// being edited (re-joining the parsed list on every keystroke would eat a new
-// line); it follows the settings again once the field is left or the list
-// belongs to another profile. Render thread only.
+// A multi-line name list. The buffer is kept while the field is edited: joining the parsed list again on every
+// keystroke would eat a new line. It follows the settings once the field is left or the list is another
+// profile's. Render thread only.
 struct ListEditor {
     std::string text;
     const void* owner = nullptr;
@@ -73,6 +69,9 @@ bool NameListEditor(const char* id, ListEditor& ed, std::vector<std::string>& li
     return true;
 }
 
+// "Wait to vanish" raises "While walking" when it goes past it.
+ui::SliderPush<int> g_movingWaitPush;
+
 ListEditor g_includeEditor;
 ListEditor g_excludeEditor;
 
@@ -83,7 +82,7 @@ struct PriceStatusCache {
 };
 PriceStatusCache g_priceStatus;
 
-// "<value> <currency unit>" for a drag field (a printf format: the value is code).
+// "<value> <currency unit>" as a printf format for a drag field.
 std::string ValueFormat(RefCurrency c) {
     return std::string("%.1f ") + ui::EscapePercent(I18n::Tr(RefCurrencyShort(c)));
 }
@@ -98,7 +97,6 @@ void FollowBotPlugin::DrawTabLoot() {
     const char* px = I18n::Key("unit_px");
     const std::vector<const char*> rarityNames = ui::TrAll(kRarityKeys);
 
-    // --- Loot ------------------------------------------------------------------
     PluginUi::BeginCard("##loot");
     Heading(ICON_FA_COINS, I18n::Tr("loot_title"), I18n::Tr("loot_title_help"));
     changed |= Check(I18n::Tr("loot_pick_up"), "lootOn", &l.enabled, I18n::Tr("loot_pick_up_tip"));
@@ -107,7 +105,6 @@ void FollowBotPlugin::DrawTabLoot() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Categories ----------------------------------------------------------------
     PluginUi::BeginCard("##lootCats");
     Heading(ICON_FA_FILTER, I18n::Tr("loot_categories"), I18n::Tr("loot_categories_help"));
     ImGui::BeginDisabled(!l.enabled);
@@ -162,14 +159,14 @@ void FollowBotPlugin::DrawTabLoot() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Value -------------------------------------------------------------------
     PluginUi::BeginCard("##lootValue");
     Heading(ICON_FA_SACK_DOLLAR, I18n::Tr("loot_value"), I18n::Tr("loot_value_help"));
     ImGui::BeginDisabled(!l.enabled);
     changed |= Check(I18n::Tr("loot_value_on"), "valueOn", &l.valueEnabled, I18n::Tr("loot_value_on_tip"));
-    ImGui::SameLine();
+    const float valueWidth = ImGui::GetFontSize() * 7.0f;
+    ui::SameLineIfFits(valueWidth);
     ImGui::BeginDisabled(!l.valueEnabled);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
+    ImGui::SetNextItemWidth(valueWidth);
     {
         const std::string fmt = ValueFormat(l.currency);
         changed |= ImGui::DragFloat("##minValue", &l.minValue, 0.1f, 0.f, 100000.f, fmt.c_str(), ImGuiSliderFlags_AlwaysClamp);
@@ -205,7 +202,6 @@ void FollowBotPlugin::DrawTabLoot() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Name lists ------------------------------------------------------------
     PluginUi::BeginCard("##lootNames");
     Heading(ICON_FA_LIST, I18n::Tr("loot_name_lists"), I18n::Tr("loot_name_lists_help"));
     {
@@ -234,7 +230,6 @@ void FollowBotPlugin::DrawTabLoot() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Where and when -----------------------------------------------------------
     PluginUi::BeginCard("##lootWhere");
     Heading(ICON_FA_LOCATION_CROSSHAIRS, I18n::Tr("loot_where"), I18n::Tr("loot_where_help"));
     {
@@ -258,7 +253,6 @@ void FollowBotPlugin::DrawTabLoot() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Pickup timing ----------------------------------------------------------------
     PluginUi::BeginCard("##lootTiming");
     Heading(ICON_FA_STOPWATCH, I18n::Tr("loot_pickup"), I18n::Tr("loot_pickup_help"));
     {
@@ -278,6 +272,7 @@ void FollowBotPlugin::DrawTabLoot() {
                               I18n::Tr("loot_rehovers_tip"));
         changed |= ui::IntRow(col, I18n::Tr("loot_vanish_wait"), "##vanish", &l.vanishWaitMs, 200, 5000, ms,
                               I18n::Tr("loot_vanish_wait_tip"));
+        l.vanishWaitMovingMs = (std::max)(g_movingWaitPush.Before(ImGui::IsItemActive(), l.vanishWaitMovingMs), l.vanishWaitMs);
         changed |= ui::IntRow(col, I18n::Tr("loot_vanish_moving"), "##vanishMove", &l.vanishWaitMovingMs, l.vanishWaitMs, 10000,
                               ms, I18n::Tr("loot_vanish_moving_tip"));
         changed |= ui::IntRow(col, I18n::Tr("loot_tries"), "##attempts", &l.maxAttempts, 1, 10, nullptr,
@@ -300,7 +295,6 @@ void FollowBotPlugin::DrawTabLoot() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Diagnostics -------------------------------------------------------------
     if (PluginUi::BeginDiagnostics(I18n::Tr("loot_diag_tip"), "lootDiag")) {
         const PickupTask& pick = m_brain.Pickup();
         const LootScanner& scanner = pick.Scanner();

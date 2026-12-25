@@ -6,7 +6,7 @@
 
 namespace fb {
 
-int FindLeader(const std::vector<PlayerInfo>& others, const LeaderParams& p) {
+int FindLeader(const std::vector<PlayerInfo>& others, const LeaderParams& p, std::string_view picked) {
     if (!p.name.empty()) {
         const std::string want = p.caseInsensitive ? FoldCase(p.name) : p.name;
         for (size_t i = 0; i < others.size(); ++i) {
@@ -16,8 +16,12 @@ int FindLeader(const std::vector<PlayerInfo>& others, const LeaderParams& p) {
         }
         if (!p.autoPick) return -1;
     }
-    if (p.autoPick && others.size() == 1) return 0;
-    return -1;
+    if (!p.autoPick) return -1;
+    if (picked.empty()) return others.size() == 1 ? 0 : -1;
+    for (size_t i = 0; i < others.size(); ++i)
+        if (others[i].name == picked) return static_cast<int>(i);
+    // Whoever is still here is not him; the only player whose name did not read this time may be.
+    return others.size() == 1 && others[0].name.empty() ? 0 : -1;
 }
 
 namespace {
@@ -115,11 +119,16 @@ VanishInfo ClassifyVanish(const VanishInputs& in, const std::vector<Interactable
     return v;
 }
 
+std::string_view LeaderTracker::Picked(uint64_t nowMs, uint32_t areaCounter, const LeaderParams& p) const {
+    if (!p.autoPick || m_state.lastSeenMs == 0 || m_state.lastSeenArea != areaCounter) return {};
+    if (nowMs - m_state.lastSeenMs > static_cast<uint64_t>(p.pickHoldMs)) return {};
+    return m_state.info.name;
+}
+
 void LeaderTracker::Reset() {
     m_state = LeaderState{};
     m_missingTicks = 0;
     m_missingSinceMs = 0;
-    m_lastUpdateMs = 0;
     m_havePrev = false;
     m_haveArea = false;
 }
@@ -178,13 +187,15 @@ void LeaderTracker::Update(uint64_t nowMs, uint32_t areaCounter, const Vec2& sel
 
     if (obs.found) {
         const PlayerInfo& info = obs.info;
-        // Velocity (cells/s), EMA; a teleport-sized jump resets it.
+        // A teleport-sized jump resets the velocity, a short blink or stairs leave it as it was (at a low frame
+        // rate he moves in steps too, but short ones).
         if (m_havePrev && nowMs > m_prevMs) {
             const float dt = static_cast<float>(nowMs - m_prevMs) / 1000.f;
             const Vec2 delta = info.grid - m_prevGrid;
-            if (Length(delta) > p.teleportCells) {
+            const float moved = Length(delta);
+            if (moved > p.teleportCells) {
                 m_state.velocity = {};
-            } else if (dt > 0.f) {
+            } else if (moved < kJumpCells || moved <= p.maxSpeed * dt) {
                 const Vec2 inst = delta / dt;
                 m_state.velocity = m_state.velocity * (1.f - p.emaAlpha) + inst * p.emaAlpha;
             }
@@ -203,34 +214,24 @@ void LeaderTracker::Update(uint64_t nowMs, uint32_t areaCounter, const Vec2& sel
         m_state.lastWorld = info.world;
         m_state.lastSeenArea = areaCounter;
         m_state.lastDistance = Dist(info.grid, selfGrid);
-        m_state.lastHpPct = info.hpPct;
         m_state.lastDead = info.dead || (info.hpMax > 0 && info.hpCur <= 0);
         m_state.hasActionDest = obs.hasActionDest;
         if (obs.hasActionDest) m_state.actionDest = obs.actionDest;
         if (obs.routeUpdated) {
             m_state.route = obs.route;
             if (m_state.route.size() > p.maxRoute) m_state.route.resize(p.maxRoute);
-            m_state.routeMs = nowMs;
         }
         m_missingTicks = 0;
         m_missingSinceMs = 0;
         m_state.vanish = VanishInfo{};
-        m_lastUpdateMs = nowMs;
         return;
     }
 
     // Not visible this tick.
     m_state.visible = false;
     m_havePrev = false;
-    if (m_state.lastSeenMs == 0 || m_state.vanish.active) {
-        m_lastUpdateMs = nowMs;
-        return;
-    }
-    if (m_state.lastSeenArea != areaCounter) {
-        // Seen only in another area: this is a reacquire wait, not a vanish.
-        m_lastUpdateMs = nowMs;
-        return;
-    }
+    if (m_state.lastSeenMs == 0 || m_state.vanish.active) return;
+    if (m_state.lastSeenArea != areaCounter) return;   // seen only in another area: a reacquire wait, not a vanish
     if (m_missingTicks == 0) m_missingSinceMs = nowMs;
     ++m_missingTicks;
     if (m_missingTicks >= p.vanishMinTicks && nowMs - m_missingSinceMs >= static_cast<uint64_t>(p.vanishMinMs)) {
@@ -245,7 +246,6 @@ void LeaderTracker::Update(uint64_t nowMs, uint32_t areaCounter, const Vec2& sel
         if (in.hasRouteEnd) in.routeEnd = m_state.route.back();
         m_state.vanish = ClassifyVanish(in, interactables, p, nowMs);
     }
-    m_lastUpdateMs = nowMs;
 }
 
 }  // namespace fb

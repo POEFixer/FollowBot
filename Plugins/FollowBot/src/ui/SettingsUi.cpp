@@ -1,11 +1,9 @@
-// SettingsUi.cpp - the settings tab bar, the status header and the General tab.
+// The settings tab bar, the status header and the General tab.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
 #include "../config/Profiles.h"
 #include "Tabs.h"
-
-#include <cstdio>
 
 using namespace fb;
 using PluginUi::Check;
@@ -30,7 +28,7 @@ Profile& FollowBotPlugin::EditProfile() {
 
 bool FollowBotPlugin::KeyRow(const char* id, int* vk, const char* tip, bool hotkey) {
     const int before = *vk;
-    if (!PluginUi::HotkeyCapture(id, vk, tip)) return false;
+    if (!ui::CaptureKey(id, vk, tip, m_waitReleaseVk)) return false;
     if (hotkey && !IsAllowedHotkey(*vk)) {
         // The bot clicks with the mouse itself: its own clicks must not trigger a hotkey.
         *vk = before;
@@ -43,7 +41,8 @@ bool FollowBotPlugin::KeyRow(const char* id, int* vk, const char* tip, bool hotk
 
 void FollowBotPlugin::DrawSettings() {
     if (!ctx()->ImGuiContext) return;
-    ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx()->ImGuiContext));
+    m_menuContext = static_cast<ImGuiContext*>(ctx()->ImGuiContext);
+    ImGui::SetCurrentContext(m_menuContext);
     EnsureLoaded();
     m_uiView = LatestView();
     bool wantsSkills = false;
@@ -90,9 +89,9 @@ void FollowBotPlugin::DrawSettings() {
     }
     ImGui::Spacing();
     ImGui::PopID();
-    m_uiWantsSkills = wantsSkills;
+    NoteUiDrawn(wantsSkills);
 
-    if (m_dirty && !ImGui::IsAnyItemActive()) SaveSettings();
+    if (!ImGui::IsAnyItemActive()) TickSettingsFile();
 }
 
 void FollowBotPlugin::DrawHeader() {
@@ -119,16 +118,19 @@ void FollowBotPlugin::DrawHeader() {
         col = pal.Success;
     }
     PluginUi::StatusPill(pill.c_str(), ui::U32(col));
-    ImGui::SameLine();
     if (!running) {
-        if (ImGui::Button(ui::IconLabel(ICON_FA_PLAY, I18n::Tr("header_start"), "start").c_str())) StartBot();
+        const std::string start = ui::IconLabel(ICON_FA_PLAY, I18n::Tr("header_start"), "start");
+        ui::SameLineIfFits(PluginUi::ButtonWidth(start.c_str()));
+        if (ImGui::Button(start.c_str())) StartBot();
         Tip(I18n::Tr("header_start_tip"));
     } else {
-        if (ImGui::Button(ui::IconLabel(ICON_FA_STOP, I18n::Tr("header_stop"), "stop").c_str())) StopBot();
-        ImGui::SameLine();
-        if (PluginUi::SubtleButton(paused ? ui::IconLabel(ICON_FA_PLAY, I18n::Tr("header_resume"), "pause").c_str()
-                                          : ui::IconLabel(ICON_FA_PAUSE, I18n::Tr("header_pause"), "pause").c_str()))
-            TogglePause();
+        const std::string stop = ui::IconLabel(ICON_FA_STOP, I18n::Tr("header_stop"), "stop");
+        ui::SameLineIfFits(PluginUi::ButtonWidth(stop.c_str()));
+        if (ImGui::Button(stop.c_str())) StopBot();
+        const std::string pause = paused ? ui::IconLabel(ICON_FA_PLAY, I18n::Tr("header_resume"), "pause")
+                                         : ui::IconLabel(ICON_FA_PAUSE, I18n::Tr("header_pause"), "pause");
+        ui::SameLineIfFits(PluginUi::ButtonWidth(pause.c_str()));
+        if (PluginUi::SubtleButton(pause.c_str())) TogglePause();
     }
     Hint(ui::Join({I18n::TrF("header_key_start_stop", {{"key", PluginUi::KeyName(m_settings.global.hotkeys.startStop)}}),
                    I18n::TrF("header_key_pause", {{"key", PluginUi::KeyName(m_settings.global.hotkeys.pause)}})})
@@ -138,11 +140,11 @@ void FollowBotPlugin::DrawHeader() {
         if (v->leaderConfigured) {
             std::string leader;
             if (v->leaderVisible)
-                leader = I18n::TrF("header_leader_cells", {{"name", v->leaderName}, {"cells", Num("%.0f", v->leaderDistance)}});
+                leader = I18n::TrF("header_leader_cells", {{"name", ui::LeaderName(v->leaderName)}, {"cells", Num("%.0f", v->leaderDistance)}});
             else if (v->vanish != VanishKind::None)
-                leader = I18n::TrF("header_leader_left", {{"name", v->leaderName}, {"kind", I18n::Tr(VanishKindName(v->vanish))}});
+                leader = I18n::TrF("header_leader_left", {{"name", ui::LeaderName(v->leaderName)}, {"kind", I18n::Tr(VanishKindName(v->vanish))}});
             else
-                leader = I18n::TrF("header_leader_not_in_sight", {{"name", v->leaderName}});
+                leader = I18n::TrF("header_leader_not_in_sight", {{"name", ui::LeaderName(v->leaderName)}});
             Hint(ui::Join({leader, detail}).c_str());
         } else {
             Hint(I18n::Tr("header_no_leader"));
@@ -152,6 +154,8 @@ void FollowBotPlugin::DrawHeader() {
     if (m_saveGuard.Holding()) {
         ui::Warning(m_saveGuard.Reason() == io::LoadStatus::Corrupt ? I18n::Tr("header_settings_corrupt")
                                                                     : I18n::Tr("header_settings_unreadable"));
+    } else if (m_dirty && m_saveGuard.WriteFailed()) {
+        ui::Warning(I18n::Tr("header_settings_not_saved"));
     }
     PluginUi::EndCard();
 }
@@ -161,7 +165,6 @@ void FollowBotPlugin::DrawTabGeneral() {
     Profile& p = EditProfile();
     FollowSettings& f = p.follow;
 
-    // --- Leader ---------------------------------------------------------
     PluginUi::BeginCard("##leader");
     Heading(ICON_FA_USER, I18n::Tr("general_leader"), I18n::Tr("general_leader_help"));
     {
@@ -191,7 +194,6 @@ void FollowBotPlugin::DrawTabGeneral() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Keys -----------------------------------------------------------
     PluginUi::BeginCard("##keys");
     Heading(ICON_FA_KEYBOARD, I18n::Tr("general_game_keys"), I18n::Tr("general_game_keys_help"));
     {
@@ -213,7 +215,6 @@ void FollowBotPlugin::DrawTabGeneral() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Hotkeys --------------------------------------------------------
     PluginUi::BeginCard("##hotkeys");
     Heading(ICON_FA_GAMEPAD, I18n::Tr("general_hotkeys"), I18n::Tr("general_hotkeys_help"));
     {
@@ -232,7 +233,6 @@ void FollowBotPlugin::DrawTabGeneral() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Profiles -------------------------------------------------------
     PluginUi::BeginCard("##profiles");
     Heading(ICON_FA_ID_CARD, I18n::Tr("profile_title"), I18n::Tr("profile_help"));
     const int editIdx = EditProfileIndex();
@@ -273,7 +273,7 @@ void FollowBotPlugin::DrawTabGeneral() {
             MarkDirty();
         }
     }
-    ImGui::SameLine();
+    ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("profile_duplicate")));
     if (PluginUi::SubtleButton(I18n::TrId("profile_duplicate"))) {
         const int idx = DuplicateProfile(m_settings, editIdx);
         if (idx >= 0) {
@@ -281,12 +281,12 @@ void FollowBotPlugin::DrawTabGeneral() {
             MarkDirty();
         }
     }
-    ImGui::SameLine();
+    ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("profile_rename")));
     if (PluginUi::SubtleButton(I18n::TrId("profile_rename"))) {
         m_renameBuf = m_settings.profiles[static_cast<size_t>(editIdx)].name;
         ImGui::OpenPopup("##renameProfile");
     }
-    ImGui::SameLine();
+    ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("profile_delete")));
     ImGui::BeginDisabled(m_settings.profiles.size() <= 1);
     if (PluginUi::SubtleButton(I18n::TrId("profile_delete"))) ImGui::OpenPopup("##deleteProfile");
     ImGui::EndDisabled();

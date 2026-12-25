@@ -13,8 +13,6 @@ class Rng {
 public:
     explicit Rng(uint64_t seed = 0) : m_gen(seed ? seed : std::random_device{}()) {}
 
-    void Seed(uint64_t seed) { m_gen.seed(seed); }
-
     // Uniform integer in [lo, hi] (hi < lo returns lo).
     int UniformInt(int lo, int hi) {
         if (hi <= lo) return lo;
@@ -26,8 +24,6 @@ public:
         if (!(hi > lo)) return lo;
         return std::uniform_real_distribution<float>(lo, hi)(m_gen);
     }
-
-    bool Chance(float p) { return UniformFloat(0.f, 1.f) < p; }
 
     // Centre-biased 2D offset inside a circle of `radius`: the distance follows a
     // triangular distribution peaking at 0, so most clicks land near the centre.

@@ -1,16 +1,17 @@
 // AStar.h - exact walkable-grid A* (design §5.4). Pure: no SDK.
 //
-// A port of POEFixer/core/expedition/ExpeditionPathfinder (ours, pure STL):
+// The search is that of POEFixer/core/expedition/ExpeditionPathfinder:
 // 8-directional, corner-cut prevention, Euclidean heuristic, endpoint snap,
-// iteration cap, open-addressing node table. Additions:
+// iteration cap, open-addressing node table. On top of it:
 //  - clearance cost: a step onto a cell with clearance 1 / 2 / 3 costs
 //    + 3 / 1.5 / 0.5 x wallPenalty, so paths keep off walls when they can;
 //  - dynamic blocks and door cells through NavOverlay;
+//  - a goal in another part of the grid (NavGrid::PartOf) is refused without a search;
 //  - line-of-sight smoothing that never cuts closer to a wall than the raw path
 //    went (a segment must keep min(2, lowest raw clearance on that stretch)) and
 //    never squeezes diagonally between two blocked cells.
 // Path points are cell centres (x + 0.5, y + 0.5); the first point is the exact
-// start and, when the goal needed no snap, the last is the exact goal.
+// start and the last the exact goal, each unless it was snapped.
 #pragma once
 
 #include "NavGrid.h"
@@ -28,8 +29,6 @@ struct AStarParams {
 };
 
 enum class AStarFail : uint8_t { None = 0, NoGrid, StartBlocked, GoalBlocked, TooFar, NoPath, IterationCap };
-
-const char* AStarFailName(AStarFail f);
 
 struct AStarResult {
     bool              found = false;
@@ -60,7 +59,7 @@ AStarResult FindPath(const NavGrid& grid, const NavOverlay* overlay, const Vec2&
 // `minClearance`; a diagonal step also needs both orthogonal neighbours passable.
 bool LineOfSight(const NavGrid& grid, const NavOverlay* overlay, const Vec2& a, const Vec2& b, int minClearance = 1);
 
-// Greedy farthest-visible smoothing of a raw cell path (see the header comment).
+// Greedy farthest-visible smoothing of a raw cell path (the rule: top of the file).
 std::vector<Vec2> SmoothPath(const NavGrid& grid, const NavOverlay* overlay, const std::vector<Vec2>& raw);
 
 }  // namespace fb

@@ -5,14 +5,8 @@
 #include "SkillConditions.h"
 
 #include <algorithm>
-#include <cstdarg>
-#include <cstdio>
 
 namespace fb {
-
-// ===========================================================================
-// Strings
-// ===========================================================================
 
 namespace {
 
@@ -68,7 +62,6 @@ bool NameEquals(std::string_view a, std::string_view b) {
 
 bool BuffNameEquals(std::string_view live, std::string_view saved) {
     if (NameEquals(live, saved)) return true;
-    // A name saved from the old lists: exactly the trimmed live name + "_79".
     constexpr std::string_view kOldEnding = "_79";
     const std::string_view tl = TrimView(live), ts = TrimView(saved);
     return !tl.empty() && ts.size() == tl.size() + kOldEnding.size() &&
@@ -85,10 +78,6 @@ const char* RarityName(int rarity) {
     }
     return Key("rarity_lower_unknown");
 }
-
-// ===========================================================================
-// Targeting
-// ===========================================================================
 
 int CountMonstersNear(const std::vector<Monster>& monsters, const Vec2& center, float radius) {
     return CountMonstersNear(monsters, center, radius, 0, nullptr);
@@ -164,7 +153,6 @@ TargetPick SelectTarget(const std::vector<Monster>& monsters, const TargetQuery&
         const int cluster =
             q.mode == TargetMode::DensestCluster ? CountMonstersNear(monsters, m.grid, q.clusterRadius, 0, q.counted) : 0;
         if (!Beats(q.mode, best, d, m.rarity, m.hpPct, cluster)) continue;
-        // Line of sight only for a candidate that would become the best.
         if (q.requireLos && los && !los(q.self, m.grid)) { ++pick.rejects.noLos; continue; }
         best.have = true;
         best.index = i;
@@ -182,13 +170,6 @@ TargetPick SelectTarget(const std::vector<Monster>& monsters, const TargetQuery&
                             : CountMonstersNear(monsters, pick.grid, q.clusterRadius, 0, q.counted);
     return pick;
 }
-
-// ===========================================================================
-// Rule conditions (SkillConditions.h)
-// ===========================================================================
-
-
-// --- motion ------------------------------------------------------------------
 
 void MotionTracker::Add(uint64_t now, const Vec2& pos, uint32_t area) {
     if (!IsFinite(pos)) return;
@@ -225,8 +206,6 @@ bool MotionTracker::Moving(uint64_t now, uint32_t actionFlags, int windowMs, flo
     return speed >= minSpeed;
 }
 
-// --- belt ----------------------------------------------------------------------
-
 int BeltIndexOf(const FlaskInfo& f) {
     if (f.slot < 0) return -1;
     return f.isCharm ? 2 + f.slot : f.slot;
@@ -250,8 +229,6 @@ const char* BeltSlotName(int beltIndex) {
     }
     return Key("belt_not_checked");
 }
-
-// --- aim -----------------------------------------------------------------------
 
 AimKind AimOf(const SkillRule& r) {
     switch (r.kind) {
@@ -282,8 +259,6 @@ TargetMode NaturalTarget(RuleKind k) {
     }
     return TargetMode::NearestEnemy;
 }
-
-// --- per-tick classification ----------------------------------------------------
 
 void ClassifyMonsters(const std::vector<Monster>& monsters, const ProjectionData& proj, const SafeRect& safe,
                       const std::vector<std::string>* blacklist, const std::vector<int8_t>* targetableState,
@@ -356,8 +331,6 @@ bool PointAlongPath(const std::vector<Vec2>& path, const Vec2& from, float cells
     out = path.back();
     return true;
 }
-
-// --- condition families ---------------------------------------------------------
 
 bool CheckKey(const SkillRule& r, const CombatFacts& f, Reason& why) {
     if (r.key <= 0) {

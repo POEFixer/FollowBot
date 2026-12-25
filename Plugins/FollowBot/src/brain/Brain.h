@@ -1,7 +1,8 @@
 // Brain.h - decides, every tick, what the bot does (design §5.2). First match
 // wins; an exclusive task keeps running until Done / Failed or a higher layer
-// preempts it:
-//   1 Gates          -> hold (release keys, publish the reason)
+// preempts it. A stop requested by a task comes before everything.
+//   1 Gates          -> hold (release keys, publish the reason); low life in a map
+//                    sends /exit first, also when a panel would hold
 //   2 Death          preempts everything (and "Dead" holds while no death task runs)
 //   3 Exclusive task in progress (Travel, Stash trip, Pickup, Death, debug walk);
 //                    a leader vanish to follow through preempts Pickup
@@ -57,17 +58,13 @@ public:
 
     void FillView(BotView& v, const BotContext& ctx) const;
 
-    GateReason LastGate() const { return m_gate; }
     const char* ActiveTaskName() const { return m_exclusive ? m_exclusive->Name() : ""; }
     // A debug walk runs or waits to start (input is allowed for it while stopped).
     bool DebugWalkActive() const { return m_exclusive == &m_walk || m_pendingWalk >= 0; }
     // The last debug-tool result, one entry per line.
-    const std::vector<LocText>& DebugResult() const { return m_debugResult; }
     void SetDebugResult(std::vector<LocText> lines) { m_debugResult = std::move(lines); }
 
-    const FollowTask&  Follow() const { return m_follow; }
-    const SkillEngine& Skills() const { return m_skills; }
-    const PickupTask&  Pickup() const { return m_pickup; }
+    const PickupTask& Pickup() const { return m_pickup; }
 
 private:
     void Hold(BotContext& ctx, GateReason why, bool closePanel);

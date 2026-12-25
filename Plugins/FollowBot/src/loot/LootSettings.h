@@ -1,10 +1,8 @@
-// LootSettings.h - ground loot pickup (design §5.9): the settings struct and
-// its JSON (per-field fallback + clamp). Categories are the shared
-// fb::ItemCategory (world/World.h), decided by metadata path
-// (loot/LootCategories). Gold is a category of its own (on by default).
+// Ground loot pickup: the settings and their JSON (per-field fallback, then Clamp).
 #pragma once
 
 #include "../common/JsonUtil.h"
+#include "../common/Strings.h"
 #include "../world/World.h"
 
 #include <algorithm>
@@ -16,13 +14,13 @@ namespace fb {
 
 struct LootCategoryRule {
     bool  enabled = false;
-    int   minRarity = 0;      // equipment categories: 0 normal, 1 magic, 2 rare, 3 unique
+    int   minRarity = 0;      // only where CategoryUsesRarity: 0 normal, 1 magic, 2 rare, 3 unique
     float minValue = 0.f;     // in the reference currency; 0 = no value floor
 };
 
 enum class RefCurrency : uint8_t { Chaos = 0, Divine, Exalted, Count };
 
-// The currency's short unit (a key: "c", "div", "ex" in English).
+// A key: "c", "div", "ex" in English.
 inline const char* RefCurrencyShort(RefCurrency c) {
     switch (c) {
         case RefCurrency::Chaos:   return Key("currency_short_chaos");
@@ -33,7 +31,7 @@ inline const char* RefCurrencyShort(RefCurrency c) {
     return Key("common_unknown");
 }
 
-// The currency's name (a key: the game's name of the orb).
+// A key: the orb's name in the game.
 inline const char* RefCurrencyName(RefCurrency c) {
     switch (c) {
         case RefCurrency::Chaos:   return Key("currency_chaos");
@@ -85,7 +83,7 @@ struct LootSettings {
     float enemyRadius = 25.f;                 // no hostile this close ...
     bool  lootDuringCombat = false;           // ... unless this is on
     bool  lootInTownHideout = false;
-    int   minFreeCells = 0;                   // keep this many backpack cells free (quest items, gold ignore it)
+    int   minFreeCells = 0;                   // keep this many backpack cells free (quest items, gold, stacking ignore it)
     float pickupRange = 6.f;                  // approach this close before clicking
     int   labelOffsetPx = 16;                 // click this many px above the item's ground point
     int   hoverDwellMs = 120;                 // hover before the press (the game must register the hover)
@@ -93,7 +91,7 @@ struct LootSettings {
     int   reHovers = 1;                       // extra hovers at small offsets when the label is not highlighted
     int   vanishWaitMs = 900;                 // the item must vanish within this after the click
     int   vanishWaitMovingMs = 2500;          // ... extended while we still walk toward it
-    int   maxAttempts = 3;                    // clicks per item before it is blacklisted
+    int   maxAttempts = 3;                    // failed attempts per item before it is blacklisted
     int   blacklistMs = 60000;
     int   maxContinuousMs = 8000;             // then yield to Follow ...
     int   yieldCooldownMs = 2000;             // ... for at least this long before looting again
@@ -107,8 +105,7 @@ inline constexpr size_t kLootNameMaxLen = 256;       // bytes per entry
 inline void Clamp(LootSettings& s) {
     for (auto* list : {&s.includeNames, &s.excludeNames}) {
         if (list->size() > kLootNameListMax) list->resize(kLootNameListMax);
-        for (auto& n : *list)
-            if (n.size() > kLootNameMaxLen) n.resize(kLootNameMaxLen);
+        for (auto& n : *list) TruncateUtf8(n, kLootNameMaxLen);
     }
     for (auto& r : s.categories) {
         r.minRarity = std::clamp(r.minRarity, 0, 3);

@@ -1,5 +1,6 @@
-// Coordination.h - the cross-plugin cursor busy channel (Pick My Loot / Auto My
-// Aim protocol, unchanged): a pagefile mapping "Local\PoeFixer_PickMyLoot_Busy",
+// Coordination.h - the cross-plugin cursor busy channel, the same protocol as
+// src/ipc/Coordination.h of Plugins/PickMyLoot and Plugins/AutoMyAim. Builds of any
+// age run side by side, so it never changes: a pagefile mapping "Local\PoeFixer_PickMyLoot_Busy",
 // { uint32 magic 0x504D4C31; 4 bytes pad; uint64 busyUntilTick } where
 // busyUntilTick is a GetTickCount64() deadline (capped at 2000 ms ahead).
 //
@@ -21,9 +22,16 @@ public:
     static constexpr uint32_t kMagic = 0x504D4C31;
     static constexpr uint64_t kMaxBusyMs = 2000;
 
+    // The mapping's name; part of the contract. Only the unit tests change it, before the first channel: a
+    // running POEFixer or another plugin's tests must not see theirs.
+    static const wchar_t*& Name() {
+        static const wchar_t* name = L"Local\\PoeFixer_PickMyLoot_Busy";
+        return name;
+    }
+
     CursorBusyChannel() {
         m_map = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
-                                     static_cast<DWORD>(sizeof(Shared)), L"Local\\PoeFixer_PickMyLoot_Busy");
+                                     static_cast<DWORD>(sizeof(Shared)), Name());
         if (!m_map) return;
         m_p = static_cast<Shared*>(::MapViewOfFile(m_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Shared)));
         if (!m_p) return;
@@ -37,8 +45,6 @@ public:
     }
     CursorBusyChannel(const CursorBusyChannel&) = delete;
     CursorBusyChannel& operator=(const CursorBusyChannel&) = delete;
-
-    bool Valid() const { return m_ok; }
 
     // "FollowBot owns the cursor for the next ms milliseconds".
     void MarkBusy(uint32_t ms) {

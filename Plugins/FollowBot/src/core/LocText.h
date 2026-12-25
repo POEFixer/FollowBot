@@ -1,8 +1,7 @@
 // LocText.h - a text the worker hands to the render thread untranslated: a key of
 // lang/en.json plus its named arguments, turned into words only where it is drawn
-// (the program language may change at any time; PluginI18n.h translates on the
-// drawing thread). STL only: the pure decision code and tests/ use it without
-// PluginSDK.h, and the tests compare keys and arguments, never texts.
+// (the program language may change at any time). STL only: the pure decision code
+// and tests/ use it without PluginSDK.h.
 //
 //     ctx.report.detail = TrF("travel_walking_to", { { "object", Tr(word) }, { "cells", Num("%.0f", d) } });
 //     ctx.log.Add(LogCat::Stash, Tr("stash_log_panel_closed"));
@@ -159,8 +158,7 @@ inline void AppendRendered(std::string& out, const LocText& t, LocLookup lookup,
 
 }  // namespace detail
 
-// The words of `t`: its key's text with every {name} filled (a value as is, a
-// nested text rendered the same way); "" for an empty text.
+// The words of `t`; "" for an empty text. A {name} without an argument stays as it is.
 inline std::string Render(const LocText& t, LocLookup lookup) {
     std::string out;
     detail::AppendRendered(out, t, lookup, 0);

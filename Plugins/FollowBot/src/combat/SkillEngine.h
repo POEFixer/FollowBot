@@ -1,43 +1,21 @@
 // SkillEngine.h - the skill / flask rule engine (design §5.10). Evaluated every
 // tick by the Brain (step 6), interleaved with whatever task runs.
 //
-// Contract (phase 2 implements SkillEngine.cpp; this interface is final):
-//  - TryCast: when skills are enabled, evaluate the rules top-down; the first
-//    rule whose conditions all hold and whose own minIntervalMs elapsed fires,
-//    provided `current` allows its cast class (ClassOf) and the global cast gate
-//    (globalCastGateMs + the actuator's action gate) is open. Conditions: combat
-//    state (a hostile within combatRadius and within leashRadius of the leader;
-//    Aggressive: no leash), combat mode (Passive: no Attack rules; Assist: targets
-//    inside the leash; Aggressive: any within combatRadius), Attack rules
-//    suppressed while the leader is farther than maxCombatLeaderDistance,
-//    enemies / rarity / radius,
-//    vitals (self HP / ES / mana, leader HP), buffs (missing / present + stacks,
-//    leader buff missing), skill readiness (skillName found in w.skills and
-//    CanBeUsed), moving / stationary, leader distance window. Flask rules: the
-//    belt slot's charges >= per use, skip if active.
-//    Execution: aim at the target's screen point (safe rect; off-screen
-//    targets skipped), stopToCast releases the move key first, press (tap /
-//    holdMs / channelMs) through the Actuator (mouse-button keys at the aimed
-//    point). Self rules aim at the player, Leader rules at the leader,
-//    Movement rules 25 cells ahead on the path. Sets req.skills / selfBuffs /
-//    leaderBuffs / flasks while rules need them; mem.currentRule = the label.
-//    Returns true when a cast was sent (the Brain skips steering this tick).
-//  - WhyNot: per rule, the first failing condition on the last evaluation.
+// TryCast walks the rules top-down: the first one whose conditions all hold
+// (EvaluateRule in SkillConditions.h) is the one to fire. While the global cast gate
+// or the actuator's action gate is closed it waits; no later rule takes its place.
+// Returns true when a cast was sent or a hold goes on: while following, the Brain
+// then skips steering this tick. Sets the WorldRequests the enabled rules need.
 //
-// Implementation notes (phase 2):
-//  - The conditions are pure (SkillConditions.h, tested); this class gathers
-//    the tick's facts, reads the game's Targetable flag of nearby monsters
-//    (cached, a bounded number of reads per tick) and sends the press.
-//  - Taps and presses up to kBlockingPressMaxMs go out at once. Longer holds
-//    and channels are tracked across ticks (the worker never sleeps through
-//    them): the key is held, TryCast keeps returning true (no steering), a
-//    channel re-aims at its target every tick and ends early when the target
-//    is gone; the key is released when the time is up, the rule changes, a
-//    task takes over, or input is released anywhere (gate hold, stop). Holds
-//    and channels start only while the bot follows (`current` is the Follow
-//    task) and always stand still.
-//  - A tap that aimed while the move key stays held puts the cursor back where
-//    the Mover had it, so walking continues in the same direction.
+//  - The conditions are pure and tested; this class gathers the tick's facts, reads
+//    the game's Targetable flag of nearby monsters (cached, a bounded number of reads
+//    per tick) and sends the press.
+//  - Taps and presses up to kBlockingPressMaxMs go out at once. Longer holds and
+//    channels are tracked across ticks (the worker never sleeps through them): the
+//    key is held, a channel re-aims at its target every tick and ends early when the
+//    target is gone; the key is released when the time is up, the rule changes, a
+//    task takes over, or input is released anywhere (gate hold, stop). They start
+//    only while the bot follows (`current` is the Follow task) and always stand still.
 #pragma once
 
 #include "../brain/Task.h"
@@ -59,10 +37,8 @@ public:
     bool TryCast(BotContext& ctx, const Task* current);
     void Reset();
 
+    // Per rule: the first failing condition, or its state, at the last evaluation.
     const std::vector<LocText>& WhyNot() const { return m_whyNot; }
-    const std::string& LastRule() const { return m_lastRule; }
-    // A hold or channel is in progress (its key is down).
-    bool HoldActive() const { return m_hold.active; }
 
     static CastClass ClassOf(RuleKind k) {
         switch (k) {
@@ -87,7 +63,6 @@ private:
         AimKind     aim = AimKind::None;
         Vec2        aimScreen;
         Vec2        targetGrid;
-        uint64_t    startMs = 0;
         uint64_t    untilMs = 0;
         uint64_t    minUntilMs = 0;   // a channel is not cut short before this
         std::string label;
@@ -131,8 +106,6 @@ private:
 
     std::vector<LocText>     m_whyNot;
     std::vector<uint64_t>    m_lastFireMs;   // per rule index
-    std::string              m_lastRule;
-    uint64_t                 m_lastCastMs = 0;
     uint64_t                 m_nextCastMs = 0;   // global cast gate
 
     // Per-tick frame (storage reused).

@@ -6,18 +6,16 @@
 // predicted (+ velocity x predictMs, kept on walkable ground), optionally the
 // end of his route while he moves ("follow destination"), plus an optional
 // formation offset (slot 1..5 x spacing, rotated by his heading).
-// Leader just lost (no vanish yet): keep the last goal for lostHoldMs. Vanish
-// of a kind the bot does not follow through (checkpoint, waypoint, unknown,
-// out of range, or travel off / failed): walk to his last position and wait
-// there, saying why. Followed through a transition inside the area (stairs, a
-// lift) and he ran on: wait where we arrived. After our own area change: wait up
-// to reacquireMs for him to appear before reporting "leader not in this area".
+// Leader just lost (no vanish yet, about 120 ms): go on as before. Vanished and
+// not followed by the travel task (he died, warped, went out of range or for an
+// unknown reason, or travel is off or failed): walk to his last position and wait
+// there, saying why. Followed through a transition inside the area (stairs, a lift)
+// and he ran on: wait where we arrived. After our own area change: wait up to
+// reacquireMs for him to appear before reporting "leader not in this area".
 #pragma once
 
 #include "../travel/WorldClick.h"
 #include "Task.h"
-
-#include <string>
 
 namespace fb {
 
@@ -30,7 +28,6 @@ public:
         NotHere,          // he is not in this area (reacquire timed out)
         Holding,          // close enough: standing
         Following,        // walking toward him
-        LostHold,         // he just left sight: keeping the last goal
         Seeking,          // walking to his last known position
         WaitingAtLast,    // at his last position, waiting (reason shown)
         WaitingBeyond,    // followed him to another part of the area, he is out of sight
@@ -40,6 +37,8 @@ public:
     const char* Name() const override { return Key("task_follow"); }
     TaskStatus Tick(BotContext& ctx) override;   // always Running
     void Abort(BotContext& ctx) override;
+    void Reset(BotContext& ctx);   // Start: Abort, and the wait after giving up is over
+    void Pause(BotContext& ctx) { StopMoving(ctx); }   // stand, but keep the goal and whether we were walking to it
     bool AllowsCasts(CastClass) const override { return true; }
 
     Mode CurrentMode() const { return m_mode; }
@@ -48,7 +47,6 @@ public:
     Vec2 Goal() const { return m_goal; }
     bool Moving() const { return m_moving; }
 
-    // --- pure helpers (tested) -------------------------------------------
     // Offset of formation slot 1..5 in the leader's frame (behind him), rotated
     // by his heading; zero for slot 0.
     static Vec2 FormationOffset(int slot, float spacing, const Vec2& heading);
@@ -61,6 +59,7 @@ public:
 
 private:
     TaskStatus TickInner(BotContext& ctx);
+    TaskStatus Hold(BotContext& ctx, const Vec2& leader);
     Vec2 ComputeGoal(BotContext& ctx) const;
     void MoveToward(BotContext& ctx, const Vec2& goal, float arrival);
     void StopMoving(BotContext& ctx);
@@ -70,7 +69,8 @@ private:
     bool     m_moving = false;     // steered this tick
     bool     m_haveGoal = false;
     Vec2     m_goal;
-    uint64_t m_giveUpUntilMs = 0;
+    uint64_t m_giveUpUntilMs = 0;  // stuck: no steering until then (0 = not given up) ...
+    uint32_t m_giveUpArea = 0;     // ... in this area
     bool     m_steered = false;   // the stuck recovery was ticked this tick
 };
 
@@ -101,7 +101,6 @@ private:
     float        m_range = 0.f;          // how close counts as arrived
     uint32_t     m_targetId = 0;
     WorldClick   m_wc;
-    uint64_t     m_startMs = 0;
     LocText      m_result;
 };
 

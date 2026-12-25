@@ -11,7 +11,7 @@
 
 namespace fb {
 
-// A rule label holds at most this many bytes (Clamp in SkillSettings.h).
+// A rule label holds at most this many bytes: the 64 that Clamp in SkillSettings.h cuts to.
 inline constexpr size_t kRuleLabelMaxBytes = 64;
 
 // The label Add gives the rule numbered `number`: "Rule <number>".

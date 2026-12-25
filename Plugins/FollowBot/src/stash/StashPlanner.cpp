@@ -1,4 +1,3 @@
-// StashPlanner.cpp - see StashPlanner.h. Pure: no SDK.
 #include "StashPlanner.h"
 
 #include "../common/Strings.h"
@@ -9,7 +8,6 @@ namespace fb {
 
 namespace {
 
-// The cells an item covers, clamped into the 12 x 5 backpack, touch a protected bit.
 bool TouchesProtected(const BagItem& it, const StashSettings& s) {
     if (s.protectedCells == 0) return false;
     const int w = std::clamp(it.w, 1, kBackpackCols), h = std::clamp(it.h, 1, kBackpackRows);
@@ -21,6 +19,16 @@ bool TouchesProtected(const BagItem& it, const StashSettings& s) {
 
 // Group key of a tab name: trimmed and case-folded ("Dump " and "dump" are one tab).
 std::string TabKey(std::string_view tab) { return FoldCase(Trim(tab)); }
+
+// Largest first; ties in the game's column-major order (x, then y).
+void SortLargestFirst(std::vector<DepositItem>& items) {
+    std::stable_sort(items.begin(), items.end(), [](const DepositItem& a, const DepositItem& b) {
+        const int aa = a.w * a.h, bb = b.w * b.h;
+        if (aa != bb) return aa > bb;
+        if (a.x != b.x) return a.x < b.x;
+        return a.y < b.y;
+    });
+}
 
 }  // namespace
 
@@ -61,10 +69,8 @@ DepositPlan PlanDeposit(const std::vector<BagItem>& items, const std::vector<Ite
     DepositPlan plan;
     const std::vector<std::string> keep = FoldKeepNames(s.keepNames);
 
-    // Group order: the open tab ("" - whatever is selected when the panel opens)
-    // first, before any tab switch changes what "open" means; then named tabs in
-    // the order they first appear in the routes; then the default tab.
-    std::vector<std::string> order;   // tab keys
+    // Tab keys in group order (PlanDeposit in the header).
+    std::vector<std::string> order;
     order.push_back(std::string());
     auto addOrder = [&order](const std::string& tab) {
         const std::string key = TabKey(tab);
@@ -82,8 +88,7 @@ DepositPlan PlanDeposit(const std::vector<BagItem>& items, const std::vector<Ite
             ++plan.protectedSkipped;
             continue;
         }
-        // Quest items never go to a stash (the game refuses them; a refused click
-        // would also count toward "tab full").
+        // A refused click on a quest item would also count toward "tab full".
         if (cat == ItemCategory::Quest || s.Keeps(cat) || MatchesKeepName(it, keep)) {
             ++plan.kept;
             continue;
@@ -104,18 +109,41 @@ DepositPlan PlanDeposit(const std::vector<BagItem>& items, const std::vector<Ite
         groups[g].items.push_back(d);
     }
 
-    // Largest first; ties in the game's column-major order (x, then y).
     for (auto& g : groups) {
-        std::stable_sort(g.items.begin(), g.items.end(), [](const DepositItem& a, const DepositItem& b) {
-            const int aa = a.w * a.h, bb = b.w * b.h;
-            if (aa != bb) return aa > bb;
-            if (a.x != b.x) return a.x < b.x;
-            return a.y < b.y;
-        });
+        if (g.items.empty()) continue;
+        SortLargestFirst(g.items);
+        plan.groups.push_back(std::move(g));
     }
-    for (auto& g : groups)
-        if (!g.items.empty()) plan.groups.push_back(std::move(g));
     return plan;
+}
+
+std::vector<MissingTab> ResolveMissingTabs(DepositPlan& plan, const std::vector<std::string>& tabNames, bool useOpenTab) {
+    std::vector<std::string> have;
+    have.reserve(tabNames.size());
+    for (const auto& n : tabNames) have.push_back(TabKey(n));
+
+    std::vector<MissingTab> missing;
+    DepositGroup open;
+    std::vector<DepositGroup> named;
+    for (auto& g : plan.groups) {
+        const std::string key = TabKey(g.tab);
+        if (!key.empty() && std::find(have.begin(), have.end(), key) != have.end()) {
+            named.push_back(std::move(g));
+            continue;
+        }
+        if (!key.empty()) {
+            missing.push_back({g.tab, static_cast<int>(g.items.size())});
+            if (!useOpenTab) continue;
+        }
+        open.items.insert(open.items.end(), g.items.begin(), g.items.end());
+    }
+    plan.groups.clear();
+    if (!open.items.empty()) {
+        SortLargestFirst(open.items);
+        plan.groups.push_back(std::move(open));
+    }
+    for (auto& g : named) plan.groups.push_back(std::move(g));
+    return missing;
 }
 
 }  // namespace fb

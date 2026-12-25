@@ -1,7 +1,6 @@
-// Gates.h - when the bot must hold still (design §5.2 step 1). Pure: no SDK.
-//
-// Every reason releases all keys and publishes the reason. Cursor-busy (the
-// Pick My Loot channel) is not a gate: it only defers cursor work for a tick.
+// Gates.h - when the bot must hold still, all keys released (design §5.2 step 1).
+// Pure: no SDK. Cursor-busy (Coordination.h) is not a gate: it only defers cursor
+// work for a tick.
 #pragma once
 
 #include "../world/World.h"
@@ -39,10 +38,10 @@ struct GateInputs {
     bool     overrideHeld = false;
     uint64_t overrideReleasedMs = 0;   // 0 = never held
     uint64_t lastUserActivityMs = 0;   // 0 = none
-    bool     botOwnsPanel = false;     // a stash task runs (it opened the panel)
+    bool     botOwnsPanel = false;     // the stash task runs and opened the panel
     bool     selfDead = false;         // the character is dead: no panel holds the respawn
     bool     panelsIgnored = false;    // every grid listed on screen proved not to be a panel (PanelWatch)
-    uint64_t foreignPanelSinceMs = 0;  // tracked by the brain; 0 = none
+    uint64_t foreignPanelSinceMs = 0;  // PanelWatch::SinceMs; 0 = none
     uint64_t startedMs = 0;
 };
 

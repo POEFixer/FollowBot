@@ -1,11 +1,8 @@
-// UiSafety.cpp - the Death & Safety tab: respawn, death limits, safety stops,
-// humanisation and the worker rate.
+// The Death & Safety tab: respawn, death limits, safety stops, humanisation and the worker's tick.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
 #include "Tabs.h"
-
-#include <cstdio>
 
 using namespace fb;
 using PluginUi::Check;
@@ -24,7 +21,6 @@ void FollowBotPlugin::DrawTabSafety() {
     const char* ms = I18n::Key("unit_ms");
     const char* px = I18n::Key("unit_px");
 
-    // --- Death -----------------------------------------------------------
     PluginUi::BeginCard("##death");
     Heading(ICON_FA_SKULL, I18n::Tr("safety_death"), I18n::Tr("safety_death_help"));
     changed |= Check(I18n::Tr("safety_auto_respawn"), "autoRespawn", &d.autoRespawn, I18n::Tr("safety_auto_respawn_tip"));
@@ -59,7 +55,6 @@ void FollowBotPlugin::DrawTabSafety() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Safety ----------------------------------------------------------
     PluginUi::BeginCard("##safety");
     Heading(ICON_FA_SHIELD_HALVED, I18n::Tr("safety_safety"), I18n::Tr("safety_safety_help"));
     changed |= Check(I18n::Tr("safety_user_pause"), "userPause", &sf.userActivityPause, I18n::Tr("safety_user_pause_tip"));
@@ -82,15 +77,15 @@ void FollowBotPlugin::DrawTabSafety() {
     changed |= Check(I18n::Tr("safety_close_panels"), "closePanels", &sf.closeForeignPanels, I18n::Tr("safety_close_panels_tip"));
     changed |= Check(I18n::Tr("safety_emergency"), "emergency", &sf.emergencyExit, I18n::Tr("safety_emergency_tip"));
     if (sf.emergencyExit) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        const float width = ImGui::GetFontSize() * 8.0f;
+        ui::SameLineIfFits(width);
+        ImGui::SetNextItemWidth(width);
         const std::string fmt = ui::Units(I18n::Key("safety_emergency_below"), "%d");
         changed |= ImGui::SliderInt("##emergencyHp", &sf.emergencyExitHpPct, 1, 90, fmt.c_str(), ImGuiSliderFlags_AlwaysClamp);
     }
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Humanisation ----------------------------------------------------
     PluginUi::BeginCard("##human");
     Heading(ICON_FA_HAND, I18n::Tr("safety_input_timing"), I18n::Tr("safety_input_timing_help"));
     {

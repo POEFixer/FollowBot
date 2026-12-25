@@ -14,7 +14,6 @@ const char* LogCatName(LogCat c) {
         case LogCat::General: return Key("log_cat_general");
         case LogCat::Gate:    return Key("log_cat_gate");
         case LogCat::Move:    return Key("log_cat_move");
-        case LogCat::Nav:     return Key("log_cat_nav");
         case LogCat::Stuck:   return Key("log_cat_stuck");
         case LogCat::Leader:  return Key("log_cat_leader");
         case LogCat::Task:    return Key("log_cat_task");
@@ -34,6 +33,11 @@ BotLog::BotLog() { m_ring.reserve(kCapacity); }
 
 void BotLog::Add(LogCat cat, LocText text) {
     if (text.empty()) return;
+    if (Append(cat, std::move(text))) WritePending();
+}
+
+// True when a line waits for the file.
+bool BotLog::Append(LogCat cat, LocText text) {
     std::lock_guard<std::mutex> lock(m_mu);
     const uint64_t now = NowMs();
     if (m_repeatWindowMs > 0 && !m_ring.empty()) {
@@ -44,7 +48,7 @@ void BotLog::Add(LogCat cat, LocText text) {
             const size_t idx = (n < kCapacity) ? n - 1 - k : (m_head + kCapacity - 1 - k) % kCapacity;
             const LogLine& l = m_ring[idx];
             if (now - l.timeMs > m_repeatWindowMs) break;
-            if (l.cat == cat && l.text == text) return;
+            if (l.cat == cat && l.text == text) return false;
         }
     }
     LogLine line;
@@ -52,13 +56,15 @@ void BotLog::Add(LogCat cat, LocText text) {
     line.seq = ++m_seq;
     line.cat = cat;
     line.text = std::move(text);
-    if (m_fileEnabled) WriteFileLine(line);
+    const bool toFile = m_fileEnabled;
+    if (toFile) m_pending += FileLine(line);
     if (m_ring.size() < kCapacity) {
         m_ring.push_back(std::move(line));
     } else {
         m_ring[m_head] = std::move(line);
         m_head = (m_head + 1) % kCapacity;
     }
+    return toFile;
 }
 
 std::vector<LogLine> BotLog::Snapshot() const {
@@ -82,6 +88,7 @@ void BotLog::Clear() {
     std::lock_guard<std::mutex> lock(m_mu);
     m_ring.clear();
     m_head = 0;
+    ++m_seq;
 }
 
 void BotLog::SetFileSink(const std::filesystem::path& dir, bool enabled) {
@@ -100,19 +107,35 @@ void BotLog::SetRepeatWindow(uint64_t windowMs) {
     m_repeatWindowMs = windowMs;
 }
 
-void BotLog::WriteFileLine(const LogLine& line) {
+std::string BotLog::FileLine(const LogLine& line) const {
     std::time_t t = std::time(nullptr);
     std::tm tmv{};
     localtime_s(&tmv, &t);
-    char name[64];
-    std::snprintf(name, sizeof(name), "followbot-%04d-%02d-%02d.log", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
     const char* cat = LogCatName(line.cat);
     if (m_english) {
         if (const char* english = m_english(cat)) cat = english;
     }
     char prefix[96];
     std::snprintf(prefix, sizeof(prefix), "%02d:%02d:%02d [%s] ", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, cat);
-    io::AppendTextFile(m_fileDir / name, std::string(prefix) + Render(line.text, m_english) + "\r\n");
+    return std::string(prefix) + Render(line.text, m_english) + "\r\n";
+}
+
+void BotLog::WritePending() {
+    std::lock_guard<std::mutex> file(m_fileMu);
+    std::string text;
+    std::filesystem::path dir;
+    {
+        std::lock_guard<std::mutex> lock(m_mu);
+        text.swap(m_pending);
+        dir = m_fileDir;
+    }
+    if (text.empty() || dir.empty()) return;   // another writer took this line along
+    std::time_t t = std::time(nullptr);
+    std::tm tmv{};
+    localtime_s(&tmv, &t);
+    char name[64];
+    std::snprintf(name, sizeof(name), "followbot-%04d-%02d-%02d.log", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+    io::AppendTextFile(dir / name, text);
 }
 
 }  // namespace fb

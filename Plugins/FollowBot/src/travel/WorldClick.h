@@ -10,6 +10,8 @@
 //             dwell, read Targetable.IsTargetedByPlayer (up to reHovers small
 //             re-hovers when false, then press anyway), press-hold. The click
 //             itself blocks the worker for dwell + hold (~200 ms, cancellable).
+// The approach timeout counts walking time only: a gap between two ticks is a hold
+// (another window, the menu, your own input) and moves it.
 // The caller re-resolves the target every tick (UpdateTarget) and decides what
 // "success" means afterwards (area change, item gone, panel open).
 #pragma once
@@ -17,8 +19,6 @@
 #include "../brain/Task.h"
 
 #include <Windows.h>
-
-#include <string>
 
 namespace fb {
 
@@ -58,6 +58,9 @@ public:
     bool CursorCritical() const { return m_phase == Phase::Settle || m_phase == Phase::Click; }
     // Why the click failed: a key (lang/en.json; click_fail_* or an act_* result), "" before any failure.
     const char* FailReason() const { return m_fail; }
+    // It failed because input was cut off (your own mouse or keys, another window in front, a
+    // pause): that says nothing about the object, so it uses up no try.
+    bool CutOff() const;
     const WorldClickTarget& Target() const { return m_target; }
 
 private:
@@ -67,6 +70,7 @@ private:
     WorldClickParams m_params;
     Phase    m_phase = Phase::Idle;
     uint64_t m_startMs = 0;
+    uint64_t m_lastTickMs = 0;
     uint64_t m_settleMs = 0;
     Vec2     m_settlePos;
     const char* m_fail = "";

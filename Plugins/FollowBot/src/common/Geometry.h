@@ -36,7 +36,6 @@ struct Vec3 {
 };
 
 inline float Dot(const Vec2& a, const Vec2& b) { return a.x * b.x + a.y * b.y; }
-inline float Cross(const Vec2& a, const Vec2& b) { return a.x * b.y - a.y * b.x; }
 inline float Length(const Vec2& v) { return std::sqrt(v.x * v.x + v.y * v.y); }
 inline float Length2(const Vec2& v) { return v.x * v.x + v.y * v.y; }
 inline float Dist(const Vec2& a, const Vec2& b) { return Length(a - b); }
@@ -49,11 +48,6 @@ inline Vec2 Normalize(const Vec2& v) {
 
 // Perpendicular (rotated +90 degrees in grid space).
 inline Vec2 Perp(const Vec2& v) { return {-v.y, v.x}; }
-
-inline Vec2 Rotate(const Vec2& v, float radians) {
-    const float c = std::cos(radians), s = std::sin(radians);
-    return {v.x * c - v.y * s, v.x * s + v.y * c};
-}
 
 inline Vec2 Lerp(const Vec2& a, const Vec2& b, float t) { return a + (b - a) * t; }
 
@@ -93,13 +87,6 @@ inline float PolylineDistance(const Vec2& p, const std::vector<Vec2>& line, size
     return best;
 }
 
-// Total length of a polyline.
-inline float PolylineLength(const std::vector<Vec2>& line) {
-    float total = 0.f;
-    for (size_t i = 1; i < line.size(); ++i) total += Dist(line[i - 1], line[i]);
-    return total;
-}
-
 // Length of the polyline from the point nearest to p to its end.
 inline float RemainingLength(const Vec2& p, const std::vector<Vec2>& line) {
     if (line.empty()) return 0.f;
@@ -115,7 +102,6 @@ inline float RemainingLength(const Vec2& p, const std::vector<Vec2>& line) {
 }
 
 inline Vec3 GridToWorld(const Vec2& g, float z) { return {g.x * kGridToWorld, g.y * kGridToWorld, z}; }
-inline Vec2 WorldToGrid(float wx, float wy) { return {wx / kGridToWorld, wy / kGridToWorld}; }
 
 inline bool IsFinite(const Vec2& v) { return std::isfinite(v.x) && std::isfinite(v.y); }
 

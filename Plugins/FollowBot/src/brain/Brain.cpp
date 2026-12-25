@@ -20,11 +20,16 @@ constexpr uint64_t kErrorShownMs = 60000;
 
 void Brain::OnStart(BotContext& ctx) {
     AbortExclusive(ctx);
+    if (m_pendingWalk >= 0) {   // asked for in the menu and not begun: the bot follows instead
+        m_pendingWalk = -1;
+        m_debugResult = {Tr("debug_walk_stopped")};
+    }
     m_stash.Reset();
-    m_follow.Abort(ctx);
+    const uint64_t crossed = m_travel.Restart(ctx);
+    m_follow.Reset(ctx);
     ctx.mover.Stop(ctx.act);
     ctx.act.ReleaseAll();
-    ctx.stuck.Reset(ctx.now);
+    ctx.stuck.Clear(ctx.now);
     ctx.planner.Clear();
     m_skills.Reset();
     m_deadHold = false;
@@ -40,6 +45,7 @@ void Brain::OnStart(BotContext& ctx) {
     ctx.mem.haveArea = haveArea;
     ctx.mem.areaId = areaId;
     ctx.mem.areaEnteredMs = entered;
+    ctx.mem.crossedVanishMs = crossed;
 }
 
 void Brain::OnStop(BotContext& ctx) {
@@ -53,6 +59,7 @@ void Brain::OnStop(BotContext& ctx) {
 
 void Brain::AbortExclusive(BotContext& ctx) {
     if (!m_exclusive) return;
+    if (m_exclusive == &m_walk) m_debugResult = {Tr("debug_walk_stopped")};
     ctx.log.Add(LogCat::Task, TrF("log_task_aborted", {{"task", Tr(m_exclusive->Name())}}));
     m_exclusive->Abort(ctx);
     m_exclusive = nullptr;
@@ -97,12 +104,15 @@ LocText Brain::HoldReason(GateReason why) const {
 }
 
 void Brain::Hold(BotContext& ctx, GateReason why, bool closePanel) {
-    if (m_exclusive && !m_exclusive->KeepThroughHold(why)) {
-        if (m_exclusive == &m_walk) m_debugResult = {TrF("debug_walk_stopped_why", {{"why", Tr(GateReasonText(why))}})};
-        AbortExclusive(ctx);
+    const bool walkEnds = DebugWalkActive() && !m_walk.KeepThroughHold(why);   // running or waiting to begin
+    if (m_exclusive && !m_exclusive->KeepThroughHold(why)) AbortExclusive(ctx);
+    if (walkEnds) {
+        m_pendingWalk = -1;
+        m_debugResult = {TrF("debug_walk_stopped_why", {{"why", Tr(GateReasonText(why))}})};
     }
-    if (m_pendingWalk >= 0 && !m_walk.KeepThroughHold(why)) m_pendingWalk = -1;
-    m_follow.Abort(ctx);
+    // The panel listing is late after the bot's own long click: following goes on where it was.
+    if (why == GateReason::PanelUnknown) m_follow.Pause(ctx);
+    else m_follow.Abort(ctx);
     ctx.mover.Stop(ctx.act);
     ctx.act.ReleaseAll();
     // Standing still is not "stuck": disarm the detector (the history is kept),
@@ -130,6 +140,7 @@ void Brain::TrackArea(BotContext& ctx) {
     ctx.mem.areaId = g.areaId;
     ctx.mem.lootBlacklist.clear();   // entity ids are per area
     ctx.planner.Clear();
+    ctx.stuck.Clear(ctx.now);
     if (g.isMap) {
         if (death::IsNewMapInstance(m_lastMapId, m_lastMapHash, g.areaId, g.areaHash, m_death.Pending())) {
             m_lastMapId = g.areaId;
@@ -167,6 +178,13 @@ bool Brain::EmergencyExit(BotContext& ctx, const BrainInputs& in, BrainOutput& o
     ctx.act.ReleaseAll();
     ctx.stuck.NoteIdle(ctx.w, ctx.now);
     const ActResult r = ctx.act.TypeChatCommand("/exit");
+    // You touched the mouse or the keyboard before the command went out: the gates hold the next ticks, then it is
+    // tried again if life is still low. That uses up no try.
+    if (r == ActResult::Aborted) {
+        ctx.log.Add(LogCat::General, TrF("log_emergency_retry", {{"why", Tr(ActResultName(r))}}));
+        ctx.report.detail = Tr("detail_emergency_retry");
+        return true;
+    }
     const bool deferred = r == ActResult::NotReady || r == ActResult::CursorBusy;
     if (r == ActResult::Ok) {
         m_exitTries = 0;
@@ -191,9 +209,8 @@ void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
     m_pickup.Observe(ctx);   // live loot Diagnostics while the Loot tab shows them (holds and stop included)
     if (in.stashNow) ctx.mem.manualStashRequested = true;
     if (in.debugCancel) {
-        const bool walking = m_exclusive == &m_walk;
-        if (walking || m_pendingWalk >= 0) m_debugResult = {Tr("debug_walk_stopped")};
-        if (walking) AbortExclusive(ctx);
+        if (DebugWalkActive()) m_debugResult = {Tr("debug_walk_stopped")};
+        if (m_exclusive == &m_walk) AbortExclusive(ctx);
         m_pendingWalk = -1;
     }
     if (in.debugWalkKind >= 0 && in.debugWalkKind < static_cast<int>(InteractKind::Count)) {
@@ -227,6 +244,7 @@ void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
     pi.botOwnsPanel = botPanel;
     pi.selfDead = w.self.dead || (m_death.Pending() && !w.self.valid);
     pi.lastUserActivityMs = in.lastUserActivityMs;
+    pi.taskEscMs = ctx.mem.lastTaskEscMs;
     m_panels.Observe(w.inv, pi);
     const std::vector<PanelGrid> notPanels = m_panels.TakeNewlyIgnored();
     if (!notPanels.empty()) ctx.log.Add(LogCat::Gate, TrF("log_gate_not_a_panel", {{"grids", PanelGridNames(notPanels, true)}}));
@@ -357,11 +375,9 @@ void Brain::Tick(BotContext& ctx, const BrainInputs& in, BrainOutput& out) {
 void Brain::FillView(BotView& v, const BotContext& ctx) const {
     const World& w = ctx.w;
     v.nowMs = ctx.now;
-    v.tick = w.tick;
     v.gateReason = m_gate == GateReason::None ? std::string() : GateReasonText(m_gate);
     v.taskName = ActiveTaskName();
     v.taskDetail = ctx.report.detail;
-    v.debugWalk = DebugWalkActive();
     v.debugResult = m_debugResult;
     if (!v.gateReason.empty()) v.mode = v.gateReason;
     else if (m_exclusive) v.mode = m_exclusive->Name();
@@ -382,12 +398,12 @@ void Brain::FillView(BotView& v, const BotContext& ctx) const {
     v.hostHasStashObjects = w.gate.hostHasStashObjects;
 
     v.selfGrid = w.self.grid;
-    v.selfWorld = w.self.world;
     v.hpPct = w.self.hpPct;
     const LeaderState& L = w.leader;
     v.leaderConfigured = L.configured;
     v.leaderVisible = L.visible;
-    v.leaderName = L.visible ? L.info.name : ctx.p.follow.leaderName;
+    // Out of sight: the name you set, else whom the automatic pick followed last ("" = nobody yet).
+    v.leaderName = L.visible || (ctx.p.follow.leaderName.empty() && L.lastSeenMs != 0) ? L.info.name : ctx.p.follow.leaderName;
     v.leaderGrid = L.info.grid;
     v.leaderWorld = L.info.world;
     v.leaderLastGrid = L.lastGrid;
@@ -401,8 +417,6 @@ void Brain::FillView(BotView& v, const BotContext& ctx) const {
 
     v.path = ctx.planner.Path();
     v.planStatus = PlanStatusName(ctx.planner.Status());
-    v.hasGoal = m_follow.HasGoal() || ctx.report.hasTarget;
-    v.goal = ctx.report.hasTarget ? ctx.report.target : m_follow.Goal();
     v.hasLookahead = ctx.mover.HasLookahead();
     v.lookahead = ctx.mover.Lookahead();
     v.hasCursor = ctx.mover.HasCursorTarget();
@@ -444,7 +458,6 @@ void Brain::FillView(BotView& v, const BotContext& ctx) const {
 
     v.deathsMap = ctx.mem.deathsMap;
     v.deathsSession = ctx.mem.deathsSession;
-    v.runMs = ctx.mem.startedMs ? ctx.now - ctx.mem.startedMs : 0;
 
     v.skills = w.skills;
     v.selfBuffs = w.selfBuffs;

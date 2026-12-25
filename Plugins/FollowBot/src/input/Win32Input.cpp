@@ -10,11 +10,6 @@ POINT ClientToDesktop(HWND game, int x, int y) {
     return p;
 }
 
-bool DesktopToClient(HWND game, POINT desk, POINT& client) {
-    client = desk;
-    return game && ::ScreenToClient(game, &client) != FALSE;
-}
-
 void NormalizeAbsolute(POINT desk, LONG& nx, LONG& ny) {
     const int vsX = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
     const int vsY = ::GetSystemMetrics(SM_YVIRTUALSCREEN);

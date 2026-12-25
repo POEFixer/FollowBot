@@ -1,17 +1,16 @@
-// StashTask.cpp - see StashTask.h.
 // FB_TESTS_EXCLUDE: adapter (stash tabs, item rarity and the game state through BotContext::sdk); not built into tests/.
 // The decisions it applies are pure and tested: StashLogic.h, StashPlanner, PortalTrip.
 #include "StashTask.h"
 
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
 #include "../common/BotLog.h"
+#include "../common/Clock.h"
 #include "../input/Actuator.h"
 #include "../loot/LootCategories.h"
 #include "../move/Mover.h"
 #include "StashDiag.h"
 
 #include <algorithm>
-#include <cstdio>
 
 namespace fb {
 
@@ -32,7 +31,8 @@ bool GameMenuOpen(const PluginSDK::Context& sdk) {
 
 constexpr uint64_t kRunWatchdogMs = 240000;    // one run, portal trips excluded
 constexpr uint64_t kLocateTimeoutMs = 5000;    // the host builds its stash list a tick after the request
-constexpr uint64_t kGridWaitMs = 2000;         // for a readable backpack grid after the panel opened
+constexpr uint64_t kGridWaitMs = 2000;         // for a readable backpack grid (panel just opened, or during the deposit)
+constexpr uint64_t kStashWaitMs = 5000;        // the backpack is there and the stash not (its tab may be loading)
 constexpr uint64_t kCtrlSettleMs = 50;         // Ctrl down -> first click
 constexpr uint64_t kCursorSettleMs = 40;       // cursor on the item -> click
 constexpr int      kTabTries = 3;
@@ -40,13 +40,13 @@ constexpr uint64_t kCloseVerifyMs = 1500;      // wait for a listing scanned aft
 constexpr int      kCloseTries = 3;
 constexpr int      kEscMenuCheckMs = 200;      // after an Esc: did the game menu open instead?
 constexpr uint64_t kHoldGapMs = 400;           // a longer gap between ticks = a hold
+constexpr uint64_t kHoldLoggedMs = 2000;       // worth a log line; a slow click of ours is shorter
 constexpr uint64_t kListingStallMs = 5000;     // no new backpack listing this long during a deposit = fail
 constexpr uint64_t kStrandRetryMs = 5000;
 constexpr int      kStrandRetries = 3;
 constexpr int      kApproachTimeoutMs = 25000;
 constexpr uint32_t kStashMarkerColor = 0xFF40C0FFu;   // ImGui ABGR (amber)
 
-// The stash kind for the detail and log lines (keys).
 const char* DomainName(bool guild) { return guild ? Key("stash_domain_guild") : Key("stash_domain_own"); }
 
 WorldClickTarget StashClickTarget(const Interactable& it) {
@@ -98,6 +98,7 @@ bool StashTask::KeepThroughHold(GateReason r) const {
         case GateReason::PanelUnknown:
         case GateReason::UserActivity:
         case GateReason::OverrideHeld:
+        case GateReason::Paused:
         case GateReason::EscapeMenu:
         case GateReason::NotForeground:
         case GateReason::MenuVisible:
@@ -108,10 +109,6 @@ bool StashTask::KeepThroughHold(GateReason r) const {
             return false;
     }
 }
-
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
 
 void StashTask::SetPhase(BotContext& ctx, Phase p) {
     m_phase = p;
@@ -125,12 +122,13 @@ void StashTask::SetPhase(BotContext& ctx, Phase p) {
         case Phase::SelectTab:
             m_tabStep = 0;
             m_tabTries = 0;
+            m_toOpenTab = false;
             break;
         case Phase::Closing:
             m_escMs = 0;
             m_escTries = 0;
-            // After any deposit click (success or failure) the cursor must be empty.
-            m_cursorCheckPending = m_lastDepositClickMs != 0;
+            // After any deposit click the cursor must be empty; and you may hold an item when you took over.
+            m_cursorCheckPending = m_lastDepositClickMs != 0 || m_panelLost;
             break;
         default:
             break;
@@ -149,12 +147,48 @@ bool StashTask::PanelOpen(const World& w) const {
     return m_guild ? inv.guildOpen : (inv.stashOpen && !inv.guildOpen);
 }
 
-// Once open, the panel counts as gone only when the backpack grid is gone too:
-// switching own-stash tabs replaces the storage grid for a moment, the
-// backpack stays.
+// Once open, the panel counts as gone only when the backpack grid is gone too: switching own-stash tabs
+// replaces the storage grid for a moment, the backpack stays.
 bool StashTask::PanelGone(const World& w) const {
     const InventoryState& inv = w.inv;
     return inv.valid && !inv.backpackOpen && !inv.stashOpen && !inv.guildOpen;
+}
+
+bool StashTask::StashThere(BotContext& ctx) {
+    const InventoryState& inv = ctx.w.inv;
+    if (inv.stamp == m_thereStamp) return m_there;
+    m_thereStamp = inv.stamp;
+    m_there = StashPanelThere(inv, m_guild, -1);
+    if (!m_there && ctx.sdk && ctx.w.gate.hostHasStashTabs)
+        m_there = StashPanelThere(inv, m_guild,
+                                  ctx.sdk->Game.EnumerateStashTabs(m_guild ? PluginSDK::StashDomain::Guild
+                                                                           : PluginSDK::StashDomain::Own).Status);
+    return m_there;
+}
+
+HeldPanel StashTask::JudgeHeld(BotContext& ctx) {
+    const bool opening = m_phase == Phase::Approach || m_phase == Phase::WaitOpen;
+    const uint64_t wait = opening ? (std::max)(kGridWaitMs, static_cast<uint64_t>(ctx.p.stash.openTimeoutMs)) : kGridWaitMs;
+    const HeldPanel held = JudgeHeldPanel(ctx.w.inv, StashThere(ctx), m_heldMs, ctx.now, wait);
+    if (held != HeldPanel::Unknown) {
+        m_phaseMs += ctx.now - m_heldMs;   // that was no waiting time of the phase
+        m_heldMs = 0;
+    }
+    return held;
+}
+
+TaskStatus StashTask::GiveUpPanel(BotContext& ctx) {
+    m_panelLost = true;
+    if (m_phase != Phase::Closing) return FailRun(ctx, TrF("stash_fail_panel_closed", {{"stash", Tr(DomainName(m_guild))}}));
+    m_cursorCheckPending = true;
+    return TaskStatus::Running;
+}
+
+TaskStatus StashTask::WaitForGrid(BotContext& ctx, uint64_t sinceMs) {
+    const bool noStash = GridUsable(ctx.w.inv) && !StashThere(ctx);
+    if (ctx.now - sinceMs <= (noStash ? kStashWaitMs : kGridWaitMs)) return TaskStatus::Running;
+    return FailRun(ctx, noStash ? TrF("stash_fail_panel_closed", {{"stash", Tr(DomainName(m_guild))}})
+                                : Tr("stash_fail_grid_unreadable"));
 }
 
 void StashTask::Warn(BotContext& ctx, const LocText& text) {
@@ -245,6 +279,10 @@ bool StashTask::ReadTabs(BotContext& ctx) {
     m_toggle.y = list.Toggle.Y;
     m_toggle.w = list.Toggle.W;
     m_toggle.h = list.Toggle.H;
+    if (!m_tabClicked) {
+        TabInfo open = SelectedTab(m_tabs);
+        if (open.active == 1) m_openTab = std::move(open);
+    }
     const uint64_t now = ctx.now;
     GlobalStashDiag().Update([&](StashDiagData& d) {
         d.tabsStatus = m_tabsStatus;
@@ -277,7 +315,9 @@ void StashTask::UpdateDetail() {
             return;
         case Phase::SelectTab:
             m_detail = TrF("stash_detail_select_tab",
-                           {{"tab", m_group < m_plan.groups.size() ? m_plan.groups[m_group].tab : std::string()}});
+                           {{"tab", m_toOpenTab                      ? m_openTab.name
+                                    : m_group < m_plan.groups.size() ? m_plan.groups[m_group].tab
+                                                                     : std::string()}});
             return;
         case Phase::Deposit:
             m_detail = TrF("stash_detail_deposit", {{"tab", m_groupTabLabel},
@@ -298,10 +338,6 @@ void StashTask::UpdateDetail() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Trigger
-// ---------------------------------------------------------------------------
-
 bool StashTask::WantsToStart(BotContext& ctx) {
     const World& w = ctx.w;
     const StashSettings& s = ctx.p.stash;
@@ -309,7 +345,6 @@ bool StashTask::WantsToStart(BotContext& ctx) {
     m_pendingTrip = false;
 
     m_leaderIdle.Update(w.leader.visible, w.leader.info.grid, ctx.now);
-    ctx.mem.leaderIdleSinceMs = m_leaderIdle.Since();
 
     const bool town = w.gate.isTown || w.gate.isHideout;
     BotMemory::StashTrip& trip = ctx.mem.trip;
@@ -338,7 +373,7 @@ bool StashTask::WantsToStart(BotContext& ctx) {
     in.inMap = w.gate.isMap;
     in.stashKnown = PickStashObject(w.interactables, s.target == StashTarget::Guild, w.self.grid) != nullptr;
     in.usedCells = w.inv.valid ? w.inv.usedCells : 0;
-    in.inventoryFull = ctx.mem.inventoryFull || w.inv.fullFlag;
+    in.inventoryFull = ctx.mem.inventoryFull;
     in.stashWhenUsedCells = s.stashWhenUsedCells;
     in.tripWhenUsedCells = s.tripWhenUsedCells;
     in.leaderIdleOrAbsent = !w.leader.visible || m_leaderIdle.IdleFor(ctx.now, s.leaderIdleMs);
@@ -372,14 +407,18 @@ void StashTask::Start(BotContext& ctx) {
     const World& w = ctx.w;
     const StashSettings& s = ctx.p.stash;
     m_active = m_pending == Trigger::None ? Trigger::Manual : m_pending;
-    ctx.mem.manualStashRequested = false;   // consumed (a press meanwhile is served by this run)
+    ctx.mem.manualStashRequested = false;   // consumed; a press while this run is on goes with it (Finish)
     m_fail.clear();
     m_pendingFail.clear();
     m_stopAfter = false;
     m_guild = s.target == StashTarget::Guild;
-    m_runStartMs = m_phaseMs = m_lastTickMs = ctx.now;
+    m_runStartMs = m_phaseMs = m_lastTickMs = m_tickEndMs = ctx.now;
     m_attempt = 0;
     m_ownsPanel = false;
+    m_panelLost = false;
+    m_heldMs = 0;
+    m_there = false;
+    m_thereStamp = 0;
     m_moved = m_skipped = 0;
     m_runLeftItems = false;
     m_usedAfter = -1;
@@ -387,6 +426,9 @@ void StashTask::Start(BotContext& ctx) {
     m_plan = DepositPlan{};
     m_group = 0;
     m_groupActive = false;
+    m_openTab = TabInfo{};
+    m_tabClicked = false;
+    m_toOpenTab = false;
     m_cursorPlaced = false;
     m_stashId = 0;
     m_clickMs = m_openMs = m_lastDepositClickMs = 0;
@@ -414,30 +456,37 @@ void StashTask::Start(BotContext& ctx) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tick
-// ---------------------------------------------------------------------------
-
 TaskStatus StashTask::Tick(BotContext& ctx) {
+    const TaskStatus st = Step(ctx);
+    m_tickEndMs = NowMs();
+    return st;
+}
+
+TaskStatus StashTask::Step(BotContext& ctx) {
     const uint64_t now = ctx.now;
     if (m_phase == Phase::Idle) {
         m_fail = Tr("stash_fail_not_started");
         return TaskStatus::Failed;
     }
     if (m_lastTickMs != 0 && now > m_lastTickMs + kHoldGapMs) {
-        // A hold kept the task (input was released): timers move with it, the
-        // cursor may have moved, Ctrl is re-pressed before the next click.
+        // A hold kept the task (input was released), or its own click blocked the last
+        // tick: timers move with it, the cursor may have moved, Ctrl is re-pressed before
+        // the next click.
         const uint64_t gap = now - m_lastTickMs;
         m_phaseMs += gap;
         m_runStartMs += gap;
         if (m_strandedMs) m_strandedMs += gap;
         if (m_escMs) m_escMs += gap;
         if (m_lastListingSeenMs) m_lastListingSeenMs += gap;
+        m_trip.ShiftTimers(gap);
         m_cursorPlaced = false;
         m_cursorCheck.Reset();   // you may have picked something up meanwhile
-        if (gap >= 1000)
+        if (gap >= kHoldLoggedMs)
             ctx.log.Add(LogCat::Stash, TrF("log_stash_resumed", {{"seconds", Num("%.1f", static_cast<double>(gap) / 1000.0)}}));
         if (m_phase == Phase::SelectTab || m_phase == Phase::Deposit) PlanAgain(ctx);
+        // No slow click of ours: you had the game, and may have closed the stash and opened
+        // another window.
+        if (m_ownsPanel && !m_panelLost && now > m_tickEndMs + kHoldGapMs) m_heldMs = now;
     }
     m_lastTickMs = now;
     ctx.req.inventoryFast = true;
@@ -447,7 +496,10 @@ TaskStatus StashTask::Tick(BotContext& ctx) {
         return FailRun(ctx, Tr("stash_fail_too_long"));
 
     TaskStatus st = TaskStatus::Running;
-    switch (m_phase) {
+    // After a hold: while it is not told whose window is on screen no phase runs (no click, no Esc).
+    const HeldPanel held = m_heldMs != 0 ? JudgeHeld(ctx) : HeldPanel::Ours;
+    if (held == HeldPanel::Yours) return GiveUpPanel(ctx);
+    switch (held == HeldPanel::Unknown ? Phase::Idle : m_phase) {
         case Phase::Idle:
             break;
         case Phase::TripLeave: {
@@ -553,6 +605,10 @@ TaskStatus StashTask::TickApproach(BotContext& ctx) {
     }
     const WorldClickStatus cs = m_click.Tick(ctx);
     if (cs == WorldClickStatus::Running) return TaskStatus::Running;
+    if (m_click.CutOff()) {   // walk up again, no try used up
+        StartStashClick(ctx, *it);
+        return TaskStatus::Running;
+    }
     ++m_attempt;
     if (cs == WorldClickStatus::Clicked) {
         // From the first click until the run ends the panel is the bot's own:
@@ -605,13 +661,9 @@ TaskStatus StashTask::TickPrepare(BotContext& ctx) {
     const InventoryState& inv = w.inv;
     if (inv.stamp > m_openMs && PanelGone(w))
         return FailRun(ctx, TrF("stash_fail_panel_closed", {{"stash", Tr(DomainName(m_guild))}}));
-    // The items as they are with the panel open, not an older reading.
-    const bool ready = inv.valid && inv.stamp >= m_openMs && inv.itemsStamp >= m_openMs && inv.backpack.valid &&
-                       inv.backpack.cell > 1.f;
-    if (!ready) {
-        if (ctx.now - m_phaseMs > kGridWaitMs) return FailRun(ctx, Tr("stash_fail_grid_unreadable"));
-        return TaskStatus::Running;
-    }
+    // The items as they are with the stash open, not an older reading.
+    const bool read = inv.valid && inv.stamp >= m_openMs && inv.itemsStamp >= m_openMs;
+    if (!read || !GridUsable(inv) || !StashThere(ctx)) return WaitForGrid(ctx, m_phaseMs);
     switch (CheckCursor(ctx)) {
         case CursorHold::Waiting: return TaskStatus::Running;
         case CursorHold::Held:    return StopForCursor(ctx, Key("stash_when_before"));
@@ -624,6 +676,7 @@ TaskStatus StashTask::TickPrepare(BotContext& ctx) {
     // The plan holds everything in the backpack: what an earlier one left behind is decided anew.
     m_skipped = 0;
     m_runLeftItems = false;
+    ResolveTabs(ctx);
     PublishPlan(m_plan, ctx.now);
     ctx.log.Add(LogCat::Stash, TrF("log_stash_plan", {{"items", Num("%d", PlanItemCount(m_plan))},
                                                       {"groups", Num("%d", static_cast<int>(m_plan.groups.size()))},
@@ -638,21 +691,43 @@ TaskStatus StashTask::TickPrepare(BotContext& ctx) {
     return TaskStatus::Running;
 }
 
+void StashTask::ResolveTabs(BotContext& ctx) {
+    const bool named = std::any_of(m_plan.groups.begin(), m_plan.groups.end(),
+                                   [](const DepositGroup& g) { return !Trim(g.tab).empty(); });
+    // Not readable: TickSelectTab says so when the first of them comes up.
+    if (!named || !ctx.w.gate.hostHasStashTabs || !ReadTabs(ctx) || m_tabsStatus < 0) return;
+    std::vector<std::string> names;
+    names.reserve(m_tabs.size());
+    for (const auto& t : m_tabs) names.push_back(t.name);
+    const bool useOpenTab = ctx.p.stash.missingTabUsesOpenTab;
+    for (const MissingTab& m : ResolveMissingTabs(m_plan, names, useOpenTab)) {
+        const LocText why = TrF("stash_why_tab_not_found", {{"tab", m.tab}});
+        if (useOpenTab) Warn(ctx, TrF("stash_warn_open_tab", {{"why", why}}));
+        else WarnItemsStay(ctx, why, m.items);
+    }
+}
+
+void StashTask::WarnItemsStay(BotContext& ctx, const LocText& why, int items) {
+    Warn(ctx, TrF("stash_warn_items_stay", {{"why", why}, {"items", Num("%d", items)}}));
+    m_runLeftItems = true;
+    m_skipped += items;
+}
+
+void StashTask::LeaveGroup(BotContext& ctx, const LocText& why) {
+    WarnItemsStay(ctx, why, static_cast<int>(m_plan.groups[m_group].items.size()));
+    ++m_group;
+    SetPhase(ctx, m_group < m_plan.groups.size() ? Phase::SelectTab : Phase::Closing);
+}
+
 void StashTask::FallbackToOpenTab(BotContext& ctx, const LocText& why) {
-    const DepositGroup& g = m_plan.groups[m_group];
-    if (ctx.p.stash.missingTabUsesOpenTab) {
-        Warn(ctx, TrF("stash_warn_open_tab", {{"why", why}}));
-        m_groupTabLabel = Tr("stash_open_tab");
-        BeginGroup(ctx);
+    if (m_toOpenTab || !ctx.p.stash.missingTabUsesOpenTab) {   // the way back to the open tab: tried once per group
+        LeaveGroup(ctx, why);
         return;
     }
-    Warn(ctx, TrF("stash_warn_items_stay", {{"why", why}, {"items", Num("%d", static_cast<int>(g.items.size()))}}));
-    m_runLeftItems = true;
-    m_skipped += static_cast<int>(g.items.size());
-    ++m_group;
+    Warn(ctx, TrF("stash_warn_open_tab", {{"why", why}}));
+    m_toOpenTab = true;
     m_tabStep = 0;
     m_tabTries = 0;
-    if (m_group >= m_plan.groups.size()) SetPhase(ctx, Phase::Closing);
 }
 
 TaskStatus StashTask::TickSelectTab(BotContext& ctx) {
@@ -664,11 +739,24 @@ TaskStatus StashTask::TickSelectTab(BotContext& ctx) {
     if (w.inv.stamp > m_openMs && PanelGone(w))
         return FailRun(ctx, TrF("stash_fail_panel_closed", {{"stash", Tr(DomainName(m_guild))}}));
     const DepositGroup& g = m_plan.groups[m_group];
-    if (Trim(g.tab).empty()) {
+    if (Trim(g.tab).empty()) m_toOpenTab = true;
+    if (m_toOpenTab) {
         m_groupTabLabel = Tr("stash_open_tab");
-        BeginGroup(ctx);
-        return TaskStatus::Running;
+        const OpenTabStep open = DecideOpenTab(m_tabClicked, m_openTab);
+        if (open == OpenTabStep::AsItIs) {
+            BeginGroup(ctx);
+            return TaskStatus::Running;
+        }
+        if (open == OpenTabStep::Unknown) {
+            LeaveGroup(ctx, TrF("stash_why_tab_not_switched", {{"tab", m_groupTabLabel}}));
+            return TaskStatus::Running;
+        }
+    } else {
+        m_groupTabLabel = TrF("stash_tab_named", {{"tab", g.tab}});
     }
+    // The tab to select: the group's own, or the open tab after another was clicked.
+    const std::string tab = m_toOpenTab ? m_openTab.name : g.tab;
+    const auto place = [&] { return m_toOpenTab ? FindTabAgain(m_tabs, m_openTab) : FindTab(m_tabs, tab); };
     if (!w.gate.hostHasStashTabs) {
         FallbackToOpenTab(ctx, Tr("stash_why_tabs_old_host"));
         return TaskStatus::Running;
@@ -681,11 +769,10 @@ TaskStatus StashTask::TickSelectTab(BotContext& ctx) {
                                                                           {"status", Num("%d", m_tabsStatus)}}));
                 return TaskStatus::Running;
             }
-            const TabAction a = DecideTab(m_tabs, m_toggle.Clickable(), g.tab, m_tabIndex);
+            m_tabIndex = place();
+            const TabAction a = DecideTab(m_tabs, m_toggle.Clickable(), m_tabIndex);
             switch (a) {
-                case TabAction::UseOpen:
                 case TabAction::AlreadyActive:
-                    m_groupTabLabel = TrF("stash_tab_named", {{"tab", g.tab}});
                     BeginGroup(ctx);
                     return TaskStatus::Running;
                 case TabAction::Click:
@@ -698,10 +785,10 @@ TaskStatus StashTask::TickSelectTab(BotContext& ctx) {
                     return TaskStatus::Running;
                 }
                 case TabAction::NotFound:
-                    FallbackToOpenTab(ctx, TrF("stash_why_tab_not_found", {{"tab", g.tab}}));
+                    FallbackToOpenTab(ctx, TrF("stash_why_tab_not_found", {{"tab", tab}}));
                     return TaskStatus::Running;
                 case TabAction::NotVisible:
-                    FallbackToOpenTab(ctx, TrF("stash_why_tab_not_visible", {{"tab", g.tab}}));
+                    FallbackToOpenTab(ctx, TrF("stash_why_tab_not_visible", {{"tab", tab}}));
                     return TaskStatus::Running;
             }
             return TaskStatus::Running;
@@ -715,38 +802,38 @@ TaskStatus StashTask::TickSelectTab(BotContext& ctx) {
             if (r != ActResult::Ok) {
                 // Aborted (input released) or refused: decide again, a bounded number of times.
                 if (++m_tabTries >= kTabTries) {
-                    FallbackToOpenTab(ctx, TrF("stash_why_tab_click_failed", {{"tab", g.tab}, {"why", Tr(ActResultName(r))}}));
+                    FallbackToOpenTab(ctx, TrF("stash_why_tab_click_failed", {{"tab", tab}, {"why", Tr(ActResultName(r))}}));
                     return TaskStatus::Running;
                 }
                 m_tabStep = 0;
                 return TaskStatus::Running;
             }
             m_tabClickMs = ctx.now;
+            if (m_tabStep == 1) m_tabClicked = true;
             m_tabStep = m_tabStep == 1 ? 2 : 4;
             return TaskStatus::Running;
         }
         case 2: {   // did the tab switch?
             if (ctx.now - m_tabClickMs < static_cast<uint64_t>(ctx.p.stash.tabSwitchWaitMs)) return TaskStatus::Running;
             ReadTabs(ctx);
-            const SwitchCheck c = CheckTabSwitched(m_tabs, g.tab, m_openIdBefore, w.inv.openStashInventoryId, m_guild);
+            const SwitchCheck c = CheckTabSwitched(m_tabs, place(), m_openIdBefore, w.inv.openStashInventoryId, m_guild);
             if (c == SwitchCheck::NotYet) {
                 if (++m_tabTries >= kTabTries) {
-                    FallbackToOpenTab(ctx, TrF("stash_why_tab_not_switched", {{"tab", g.tab}}));
+                    FallbackToOpenTab(ctx, TrF("stash_why_tab_not_switched", {{"tab", tab}}));
                     return TaskStatus::Running;
                 }
                 m_tabStep = 0;
                 return TaskStatus::Running;
             }
             if (c == SwitchCheck::Unknown) Warn(ctx, Tr("stash_warn_tab_unverified"));
-            ctx.log.Add(LogCat::Stash, TrF("log_stash_switched", {{"tab", g.tab}}));
-            m_groupTabLabel = TrF("stash_tab_named", {{"tab", g.tab}});
+            ctx.log.Add(LogCat::Stash, TrF("log_stash_switched", {{"tab", tab}}));
             BeginGroup(ctx);
             return TaskStatus::Running;
         }
         case 4: {   // the list toggle was clicked: decide again on a fresh read
             if (ctx.now - m_tabClickMs < static_cast<uint64_t>(ctx.p.stash.tabSwitchWaitMs)) return TaskStatus::Running;
             if (++m_tabTries >= kTabTries) {
-                FallbackToOpenTab(ctx, TrF("stash_why_tab_list_closed", {{"tab", g.tab}}));
+                FallbackToOpenTab(ctx, TrF("stash_why_tab_list_closed", {{"tab", tab}}));
                 return TaskStatus::Running;
             }
             m_tabStep = 0;
@@ -771,7 +858,7 @@ void StashTask::BeginGroup(BotContext& ctx) {
     dp.maxConfirmWindows = s.maxConfirmWindows;
     dp.tabFullSkips = s.tabFullSkips;
     m_queue.Begin(addrs, dp, ctx.now);
-    m_lastListingSeenMs = ctx.now;
+    m_lastListingSeenMs = m_gridSeenMs = ctx.now;
     m_groupActive = true;
     m_cursorPlaced = false;
     m_ctrlMs = 0;
@@ -841,6 +928,14 @@ TaskStatus StashTask::TickDeposit(BotContext& ctx) {
         EndGroup(ctx, qs == DepositQueue::State::TabFull);
         return TaskStatus::Running;
     }
+    // The panel may be closing: no click, and no Ctrl held over the game, without the grid. And
+    // none without the stash: beside another window a Ctrl+click moves the item there.
+    if (!GridUsable(inv) || !StashThere(ctx)) {
+        ReleaseCtrl(ctx);
+        m_cursorPlaced = false;
+        return WaitForGrid(ctx, m_gridSeenMs);
+    }
+    m_gridSeenMs = ctx.now;
     if (ctx.cursorBusy) return TaskStatus::Running;
     // Ctrl held for the group (re-pressed after a hold released it).
     if (!ctx.act.IsHeld(VK_CONTROL)) {
@@ -885,7 +980,7 @@ TaskStatus StashTask::TickClosing(BotContext& ctx) {
     const World& w = ctx.w;
     const InventoryState& inv = w.inv;
     ReleaseCtrl(ctx);
-    // After a deposit the cursor must be empty (judged on a scan begun after the last click).
+    // Judged on a scan begun after the last click.
     if (m_cursorCheckPending) {
         switch (CheckCursor(ctx)) {
             case CursorHold::Waiting: return TaskStatus::Running;
@@ -895,7 +990,7 @@ TaskStatus StashTask::TickClosing(BotContext& ctx) {
         }
         m_cursorCheckPending = false;
     }
-    if (!m_ownsPanel) return AfterPanelClosed(ctx);
+    if (!m_ownsPanel || m_panelLost) return AfterPanelClosed(ctx);   // no Esc on a window of yours
     if (m_escMs != 0 && !(inv.valid && inv.stamp > m_escMs)) {
         if (ctx.now - m_escMs < kCloseVerifyMs) return TaskStatus::Running;
         if (m_escTries >= kCloseTries) {
@@ -919,15 +1014,18 @@ TaskStatus StashTask::TickClosing(BotContext& ctx) {
     if (r != ActResult::Ok) return TaskStatus::Running;
     ++m_escTries;
     m_escMs = ctx.now;
+    ctx.mem.lastTaskEscMs = NowMs();
     // The game menu opens when the panel was already gone: Esc again closes it.
     // Checked here at once (bounded, cancellable): once the menu is up the gates
-    // hold every tick and this task would not run to press it.
+    // hold every tick and this task does not run to press it. A press that does not
+    // go out here (a slow input gap) and a menu that shows later are the Brain's: it
+    // closes the menu lastTaskEscMs explains.
     if (ctx.sdk) {
         for (int waited = 0; waited < kEscMenuCheckMs; waited += 25) {
             if (!ctx.act.SleepCancellable(25)) break;
             if (GameMenuOpen(*ctx.sdk)) {
                 ctx.log.Add(LogCat::Stash, Tr("log_stash_esc_menu"));
-                ctx.act.TapKey(VK_ESCAPE, 30);
+                if (ctx.act.TapKey(VK_ESCAPE, 30) == ActResult::Ok) ctx.mem.lastTaskEscMs = NowMs();
                 break;
             }
         }
@@ -987,10 +1085,6 @@ TaskStatus StashTask::TickStranded(BotContext& ctx) {
     return TaskStatus::Running;
 }
 
-// ---------------------------------------------------------------------------
-// Endings
-// ---------------------------------------------------------------------------
-
 TaskStatus StashTask::FailRun(BotContext& ctx, const LocText& why) {
     if (m_pendingFail.empty()) m_pendingFail = why;
     ReleaseCtrl(ctx);
@@ -1027,12 +1121,17 @@ TaskStatus StashTask::Finish(BotContext& ctx, TaskStatus st, bool countAsRun) {
     m_trip.Abort(ctx);
     ctx.mover.Stop(ctx.act);
     m_cursorPlaced = false;
-    m_groupActive = false;
+    if (m_groupActive) {   // failed in the middle of a group: what it moved counts
+        TakeListing(ctx);
+        m_moved += m_queue.Moved();
+        m_groupActive = false;
+    }
     m_ownsPanel = false;
     ctx.act.SetUiTaskActive(false);
     if (!m_pendingFail.empty()) st = TaskStatus::Failed;
     m_fail = st == TaskStatus::Failed ? (m_pendingFail.empty() ? Tr("task_status_failed") : m_pendingFail) : LocText();
     if (countAsRun) {
+        ctx.mem.manualStashRequested = false;   // pressed again meanwhile: this run was the answer
         const int used = m_usedAfter >= 0 ? m_usedAfter : w.inv.valid ? w.inv.usedCells : -1;
         if (st == TaskStatus::Done) {
             ctx.mem.inventoryFull = false;

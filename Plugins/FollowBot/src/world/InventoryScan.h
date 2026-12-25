@@ -103,10 +103,11 @@ struct BackpackReading {
     std::vector<BagItem> items;
 };
 
-// Takes a new reading of this area (true). Anything else leaves the state as it is: a
+// Takes a new reading of this area (true) whose scan began at `notBefore` or later: the host
+// hands out its last reading however old it is. Anything else leaves the state as it is: a
 // backpack nobody has read yet is unknown, not empty.
-inline bool TakeBackpack(InventoryState& st, uint32_t area, BackpackReading&& r) {
-    if (!r.ready || r.area != area || r.stamp == 0 || r.stamp == st.itemsStamp) return false;
+inline bool TakeBackpack(InventoryState& st, uint32_t area, uint64_t notBefore, BackpackReading&& r) {
+    if (!r.ready || r.area != area || r.stamp == 0 || r.stamp < notBefore || r.stamp == st.itemsStamp) return false;
     st.valid = true;
     st.itemsStamp = r.stamp;
     st.items = std::move(r.items);

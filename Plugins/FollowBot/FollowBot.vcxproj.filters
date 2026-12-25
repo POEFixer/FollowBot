@@ -305,6 +305,9 @@
     <ClInclude Include="src\input\HumanMouse.h">
       <Filter>src\input</Filter>
     </ClInclude>
+    <ClInclude Include="src\input\HeldInput.h">
+      <Filter>src\input</Filter>
+    </ClInclude>
     <ClInclude Include="src\input\HotkeyPoll.h">
       <Filter>src\input</Filter>
     </ClInclude>
@@ -367,6 +370,12 @@
     </ClInclude>
     <ClInclude Include="src\travel\WorldClick.h">
       <Filter>src\travel</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ui\LogView.h">
+      <Filter>src\ui</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ui\SliderPush.h">
+      <Filter>src\ui</Filter>
     </ClInclude>
     <ClInclude Include="src\ui\Tabs.h">
       <Filter>src\ui</Filter>

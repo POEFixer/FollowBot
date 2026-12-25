@@ -1,7 +1,8 @@
 // BotLog.h - the decision log: a thread-safe ring buffer (400 lines) of
 // timestamped, categorised lines the Debug tab shows with a filter, plus an
-// optional daily file under <plugin>/logs/. The host log (ctx->Log) only gets
-// start/stop, area changes, task outcomes and errors; everything else is here.
+// optional daily file under <plugin>/logs/. The host log (ctx->Log) gets only
+// enable / disable, start / stop with the reason, the areas entered while the bot
+// runs and settings-file problems; the decisions themselves are only here.
 //
 // A line is a LocText (a key and its arguments): the Debug tab translates it when
 // it draws, the file gets it in English (SetEnglish; without it the key and its
@@ -22,7 +23,6 @@ enum class LogCat : uint8_t {
     General = 0,
     Gate,
     Move,
-    Nav,
     Stuck,
     Leader,
     Task,
@@ -56,6 +56,7 @@ public:
 
     // Copy of the buffer, oldest first.
     std::vector<LogLine> Snapshot() const;
+    // Changes with every line and with Clear: a view that keeps what it drew compares it.
     uint64_t LastSeq() const;
     void Clear();
 
@@ -69,9 +70,11 @@ public:
     void SetRepeatWindow(uint64_t windowMs);
 
 private:
-    void WriteFileLine(const LogLine& line);
+    bool Append(LogCat cat, LocText text);
+    std::string FileLine(const LogLine& line) const;   // under m_mu
+    void WritePending();
 
-    mutable std::mutex     m_mu;
+    mutable std::mutex     m_mu;         // never held while a file is written: the Debug tab takes it every frame
     std::vector<LogLine>   m_ring;
     size_t                 m_head = 0;   // next write position once full
     uint64_t               m_seq = 0;
@@ -79,6 +82,8 @@ private:
     std::filesystem::path  m_fileDir;
     bool                   m_fileEnabled = false;
     LocLookup              m_english = nullptr;
+    std::string            m_pending;    // lines for the file, in order
+    std::mutex             m_fileMu;     // one writer at a time; taken before m_mu, never while holding it
 };
 
 }  // namespace fb

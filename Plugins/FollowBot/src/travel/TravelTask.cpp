@@ -10,7 +10,6 @@
 #include "../nav/PathPlanner.h"
 #include "TravelLogic.h"
 
-#include <cstdio>
 #include <mutex>
 #include <string_view>
 
@@ -28,7 +27,7 @@ constexpr uint64_t kJumpMaxAgeMs = 60000;    // his jump this long ago no longer
 constexpr int      kLeaderSnapCells = 3;     // walkable ground this close to him counts as where he stands
 constexpr float    kSameObjectCells = 3.f;
 constexpr uint64_t kClosedLookMs = 250;      // looking again at a transition that cannot be clicked yet
-constexpr uint64_t kRouteLookMs = 1000;      // ... at routes: a search each time
+constexpr uint64_t kRouteLookMs = 1000;      // ... at routes
 constexpr int      kAgainLooks = 60;         // looks after a revival, then what was not taken again is dropped
 constexpr size_t   kMaxCrossings = 8;
 
@@ -50,8 +49,7 @@ std::string ShortName(const std::string& path) {
     return std::string(p);
 }
 
-// The object word for the detail and log lines: "transition", "boss arena
-// entrance", "portal" (keys).
+// The key of the object's word in the detail and log lines.
 const char* ObjectWord(InteractKind k) {
     switch (k) {
         case InteractKind::AreaTransition: return Key("travel_word_transition");
@@ -75,16 +73,18 @@ TravelDiag TravelTask::Diagnostics() {
     return g_diag;
 }
 
-// ---------------------------------------------------------------------------
-// Start conditions
-// ---------------------------------------------------------------------------
-
 bool TravelTask::WantsToStart(BotContext& ctx) {
     const World& w = ctx.w;
     const LeaderState& L = w.leader;
     const VanishInfo& v = L.vanish;
     m_jump = LeaderJump{};
+    // Interrupted between the click and the crossing: it may have taken us through meanwhile.
+    if (m_interrupted && w.self.HasPosition()) {
+        m_interrupted = false;
+        if (w.gate.areaCounter == m_startArea) CrossedOver(ctx);
+    }
     if (m_inSight && m_phase != Phase::Idle) {
+        if (w.gate.areaCounter == m_startArea && !w.self.HasPosition()) return false;   // cannot tell yet
         // Following him inside this area was interrupted: go on while he is still cut off from us by it.
         if (w.gate.areaCounter == m_startArea && LeaderCutOff(ctx) && !TookAnotherWay(ctx)) {
             if (m_resumes < kMaxResumes) return true;
@@ -100,6 +100,7 @@ bool TravelTask::WantsToStart(BotContext& ctx) {
     if (!v.active || !IsFollowThroughVanish(v.kind)) return false;
     // He vanished in THIS area (our own area change since then = nothing to follow here).
     if (L.lastSeenArea != w.gate.areaCounter) return false;
+    if (v.atMs == ctx.mem.crossedVanishMs) return false;   // we are beyond it already, he ran on
     const TravelSettings& s = ctx.p.travel;
     if (v.atMs == m_finishedVanishAtMs) {
         // Ended already; only a stranded wait (seekOnFailure off) resumes after a hold.
@@ -134,7 +135,7 @@ bool TravelTask::WantsToStart(BotContext& ctx) {
             used ? travel::ClassifyPortalKind(used->portalType, s.followOtherPortalKinds) : travel::PortalVerdict::Follow;
         if (pv != travel::PortalVerdict::Follow &&
             !travel::ResolveTarget(w.interactables, 0, InteractKind::Portal, v.lastGrid, travel::ReachPastRefused(pv, s), s,
-                                   used->id)) {
+                                   std::span(&used->id, 1))) {
             if (pv == travel::PortalVerdict::OtherKindOff) {
                 notFollowed(TrF("travel_why_other_portal", {{"kind", Tr(travel::PortalKindName(used->portalType))},
                                                             {"setting", Tr("travel_follow_other_portals")}}));
@@ -175,7 +176,7 @@ void TravelTask::GiveUpInterrupted(BotContext& ctx, VanishKind kind) {
 bool TravelTask::CanCross(const BotContext& ctx) const {
     const World& w = ctx.w;
     const MoverParams& mp = ctx.mover.Params();
-    if (!w.self.valid || !ctx.planner.Grid() || (mp.moveKey <= 0 && !mp.clickToMove)) return false;
+    if (!w.self.HasPosition() || !ctx.planner.Grid() || (mp.moveKey <= 0 && !mp.clickToMove)) return false;
     // A ladder in town is walking after him, not leaving with him.
     return !(w.gate.isTown || w.gate.isHideout) || ctx.p.follow.followInTownHideout;
 }
@@ -279,6 +280,7 @@ bool TravelTask::WantsToCrossAgain(BotContext& ctx) {
 
 void TravelTask::OnRevived(BotContext& ctx) {
     const uint32_t area = ctx.w.gate.areaCounter;
+    m_haveSelf = m_pressed = m_interrupted = false;   // the respawn moved us, no click
     if (area != m_crossingsArea) {
         m_crossings.clear();
         m_again.clear();
@@ -298,6 +300,27 @@ void TravelTask::OnRevived(BotContext& ctx) {
     m_again = std::move(again);
     m_againLookMs = 0;
     m_againLooks = kAgainLooks;
+}
+
+uint64_t TravelTask::Restart(BotContext& ctx) {
+    // Stopped between the click and the crossing: it may have taken us through meanwhile.
+    if (m_interrupted && ctx.w.self.HasPosition() && ctx.w.gate.areaCounter == m_startArea) CrossedOver(ctx);
+    TravelTask fresh;
+    fresh.m_crossings = std::move(m_crossings);
+    fresh.m_crossingsArea = m_crossingsArea;
+    fresh.m_ledOutHash = std::move(m_ledOutHash);
+    fresh.m_ledOutGrid = m_ledOutGrid;
+    fresh.m_again = std::move(m_again);   // after a death: still to be taken again
+    fresh.m_againLooks = kAgainLooks;
+    *this = std::move(fresh);
+
+    const LeaderState& L = ctx.w.leader;
+    const uint64_t crossed = ctx.mem.crossedVanishMs;
+    if (crossed == 0 || !L.vanish.active || L.vanish.atMs != crossed || L.lastSeenArea != ctx.w.gate.areaCounter) return 0;
+    const NavGrid* grid = ctx.planner.Grid();
+    const bool beyond = grid && travel::RouteOnFoot(*grid, ctx.w.self.grid, L.vanish.lastGrid, kLeaderSnapCells) ==
+                                    travel::Route::No;
+    return beyond ? crossed : 0;
 }
 
 // Transitions that start where we stand lead away from here: they are no way to him any more.
@@ -361,13 +384,32 @@ void TravelTask::NoteLedOut() {
 }
 
 // Whether our own position jumped since the last look.
-bool TravelTask::SelfJumped(const World& w, uint64_t now) {
-    if (!w.self.valid) return false;
-    const bool jumped = m_haveSelf && PositionJumped(m_selfGrid, w.self.grid, now - m_selfMs);
+bool TravelTask::SelfJumped(const BotContext& ctx) {
+    const World& w = ctx.w;
+    if (!w.self.HasPosition()) return false;
+    const uint64_t gapMs = ctx.now - m_selfMs;
+    bool jumped = m_haveSelf && PositionJumped(m_selfGrid, w.self.grid, gapMs);
+    // After a longer hold a walk could explain the distance as well: the ground decides. No way leads back to the
+    // object we clicked only when it took us through.
+    if (m_haveSelf && m_pressed && gapMs > kJumpGapMs && Dist(m_selfGrid, w.self.grid) >= kJumpCells)
+        if (const NavGrid* grid = ctx.planner.Grid())
+            jumped = travel::RouteOnFoot(*grid, w.self.grid, m_click.Target().grid,
+                                         static_cast<int>(ctx.p.travel.interactRange)) == travel::Route::No;
     m_haveSelf = true;
     m_selfGrid = w.self.grid;
-    m_selfMs = now;
+    m_selfMs = ctx.now;
     return jumped;
+}
+
+// Our click has moved us to another part of this area (ends the travel then).
+bool TravelTask::CrossedOver(BotContext& ctx) {
+    if (!SelfJumped(ctx) || !m_pressed) return false;
+    m_crossed = true;
+    if (!m_inSight) ctx.mem.crossedVanishMs = m_vanishAtMs;
+    NoteCrossing(ctx);
+    ctx.planner.Clear();   // the path is on the side we left
+    Finish(ctx, TaskStatus::Done, Tr("travel_now_beyond"));
+    return true;
 }
 
 void TravelTask::Start(BotContext& ctx) {
@@ -392,7 +434,7 @@ void TravelTask::Start(BotContext& ctx) {
             // The click happened: keep waiting (a timeout counts as a failed attempt in Tick).
             ctx.log.Add(LogCat::Travel, Tr("log_travel_resumed_waiting"));
         } else if (m_phase != Phase::Stranded) {
-            EnterSeek(ctx);
+            EnterSeek();
             NewAttemptDeadline(ctx);
             ctx.log.Add(LogCat::Travel, TrF("log_travel_resumed", {{"attempt", Num("%d", m_attempts + 1)},
                                                                    {"max", Num("%d", s.maxAttempts)}}));
@@ -402,13 +444,13 @@ void TravelTask::Start(BotContext& ctx) {
 
     m_inSight = cross;
     m_startHash = w.gate.areaHash;
-    m_haveSelf = m_pressed = m_crossed = false;
+    m_haveSelf = m_pressed = m_crossed = m_interrupted = false;
     m_vanishAtMs = v.atMs;
     m_kind = v.kind;
     m_targetKind = travel::TargetKindFor(v.kind);
     m_usedId = v.interactableId;
     m_targetId = v.interactableId;
-    m_excludeId = 0;
+    m_gone.clear();
     m_leaderLast = v.lastGrid;
     m_anchor = v.interactableId != 0 ? v.interactGrid : v.lastGrid;
     m_reach = cross ? -1.f : s.fallbackRadius;
@@ -423,7 +465,7 @@ void TravelTask::Start(BotContext& ctx) {
     m_retryAfterMs = 0;
     m_aimOffset = {};
     m_fail.clear();
-    EnterSeek(ctx);
+    EnterSeek();
     NewAttemptDeadline(ctx);
 
     const float dist = Dist(w.self.grid, m_anchor);
@@ -451,6 +493,7 @@ void TravelTask::Start(BotContext& ctx) {
 void TravelTask::Abort(BotContext& ctx) {
     // Keeps the phase and the attempts: Start resumes the same vanish.
     m_click.Abort(ctx);
+    m_interrupted = m_phase != Phase::Idle && m_pressed;
 }
 
 bool TravelTask::AllowsCasts(CastClass c) const {
@@ -467,10 +510,6 @@ bool TravelTask::AllowsCasts(CastClass c) const {
     }
     return false;
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 void TravelTask::SetDetail(BotContext& ctx, LocText text) {
     ctx.report.detail = std::move(text);
@@ -490,9 +529,8 @@ void TravelTask::PublishObject(const BotContext& ctx, const Interactable& it) {
     });
 }
 
-void TravelTask::EnterSeek(BotContext& ctx) {
+void TravelTask::EnterSeek() {
     m_phase = Phase::Seek;
-    m_phaseMs = ctx.now;
     m_arrivedAnchorMs = 0;
     m_unreachableSinceMs = 0;
 }
@@ -530,11 +568,10 @@ void TravelTask::BeginClick(BotContext& ctx, const Interactable& it) {
     m_click.Start(MakeTarget(it), p, ctx.now);
     m_routeChecked = false;
     m_phase = Phase::Click;
-    m_phaseMs = ctx.now;
     EditDiag([&](TravelDiag& d) { d.detail = Tr("travel_diag_clicking"); });
 }
 
-TravelTask::Walk TravelTask::WalkToward(BotContext& ctx, const Vec2& goal, float arrival) {
+TravelTask::Walk TravelTask::WalkToward(BotContext& ctx, const Vec2& goal, float arrival, uint64_t pursuit) {
     const World& w = ctx.w;
     ctx.report.hasTarget = true;
     ctx.report.target = goal;
@@ -548,7 +585,7 @@ TravelTask::Walk TravelTask::WalkToward(BotContext& ctx, const Vec2& goal, float
         ctx.stuck.NoteIdle(w, ctx.now);
         return Walk::Waiting;
     }
-    const PlanStatus ps = ctx.planner.Update(w.self.grid, goal, ctx.now);
+    const PlanStatus ps = ctx.planner.Update(w.self.grid, goal, ctx.now, pursuit);
     if (ps == PlanStatus::Unreachable) {
         ctx.mover.Stop(ctx.act);
         ctx.stuck.NoteIdle(w, ctx.now);
@@ -599,7 +636,6 @@ TaskStatus TravelTask::Finish(BotContext& ctx, TaskStatus st, const LocText& why
     if (strand) {
         // "Walk to his last position after a failed travel" is off: stay here (Running) until he shows up.
         m_phase = Phase::Stranded;
-        m_phaseMs = ctx.now;
         ctx.mem.NoteError(TrF("error_travel", {{"why", why}}), ctx.now);
         ctx.log.Add(LogCat::Travel, Tr("log_travel_staying"));
         return TaskStatus::Running;
@@ -624,16 +660,12 @@ TaskStatus TravelTask::AttemptFailed(BotContext& ctx, const LocText& why, uint64
                                                                   {"max", Num("%d", s.maxAttempts)},
                                                                   {"why", why}}));
     m_retryAfterMs = ctx.now + pauseMs;
-    EnterSeek(ctx);
+    EnterSeek();
     NewAttemptDeadline(ctx);
     m_attemptDeadlineMs += pauseMs;
     ctx.planner.Clear();
     return TaskStatus::Running;
 }
-
-// ---------------------------------------------------------------------------
-// Tick
-// ---------------------------------------------------------------------------
 
 TaskStatus TravelTask::Tick(BotContext& ctx) {
     const World& w = ctx.w;
@@ -641,7 +673,6 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
     const TravelSettings& s = ctx.p.travel;
 
     const LocText word = Tr(ObjectWord(m_targetKind));
-    const bool jumped = SelfJumped(w, ctx.now);
 
     // Our area changed (the click worked, or anything else moved us): FollowTask
     // reacquires the leader there.
@@ -655,13 +686,12 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
                       w.gate.areaId.empty() ? Tr("travel_now_in_new_area")
                                             : TrF("travel_now_in", {{"area", w.gate.areaId}}));
     }
-    // The click moved us to another part of this area.
-    if (jumped && m_pressed) {
-        m_crossed = true;
-        if (!m_inSight) ctx.mem.crossedVanishMs = m_vanishAtMs;
-        NoteCrossing(ctx);
-        ctx.planner.Clear();   // the path is on the side we left
-        return Finish(ctx, TaskStatus::Done, Tr("travel_now_beyond"));
+    if (CrossedOver(ctx)) return TaskStatus::Done;
+    if (!w.self.HasPosition()) {   // where we stand decides everything below
+        ctx.mover.Stop(ctx.act);
+        ctx.stuck.NoteIdle(w, ctx.now);
+        SetDetail(ctx, Tr("travel_detail_waiting_game"));
+        return TaskStatus::Running;
     }
     if (L.visible && !m_inSight) {
         // He is in sight again: nothing to follow (also ends a stranded wait) ...
@@ -678,11 +708,6 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
     if (m_phase == Phase::Stranded) {
         ctx.stuck.NoteIdle(w, ctx.now);
         SetDetail(ctx, TrF("travel_detail_stranded", {{"why", m_fail}}));
-        return TaskStatus::Running;
-    }
-    if (!w.self.valid) {
-        ctx.stuck.NoteIdle(w, ctx.now);
-        SetDetail(ctx, Tr("travel_detail_waiting_game"));
         return TaskStatus::Running;
     }
     if (ctx.now < m_retryAfterMs) {
@@ -709,9 +734,14 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
     if (ctx.now > m_attemptDeadlineMs && !m_click.CursorCritical())
         return AttemptFailed(ctx, TrF("travel_why_not_in_time", {{"object", word}}));
 
-    // The object to click, re-resolved every tick.
-    const Interactable* t =
-        travel::ResolveTarget(w.interactables, m_targetId, m_targetKind, m_leaderLast, m_reach, s, m_excludeId);
+    // The object to click, re-resolved every tick; his own again as soon as it can be used.
+    std::erase_if(m_gone, [&](uint32_t id) {
+        const Interactable* it = w.FindInteractable(id);
+        return it && it->visibleNow;
+    });
+    const bool usedGone = std::find(m_gone.begin(), m_gone.end(), m_usedId) != m_gone.end();
+    const Interactable* t = travel::ResolveTarget(w.interactables, m_targetId != 0 ? m_targetId : usedGone ? 0 : m_usedId,
+                                                  m_targetKind, m_leaderLast, m_reach, s, m_gone);
     if (t && t->id != m_targetId) {
         m_targetId = t->id;
         ctx.log.Add(LogCat::Travel, TrF(t->id == m_usedId ? Key("log_travel_using_his") : Key("log_travel_using_other"),
@@ -721,16 +751,15 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
         PublishObject(ctx, *t);
         if (m_phase == Phase::Click) {
             m_click.Abort(ctx);
-            EnterSeek(ctx);
+            EnterSeek();
         }
     } else if (!t && m_targetId != 0) {
         // The chosen one is no longer usable (closed, implausible) and no other is near.
         ctx.log.Add(LogCat::Travel, TrF("log_travel_unusable", {{"object", word}, {"id", Num("%u", m_targetId)}}));
-        m_excludeId = m_targetId;
         m_targetId = 0;
         if (m_phase == Phase::Click) {
             m_click.Abort(ctx);
-            EnterSeek(ctx);
+            EnterSeek();
         }
     }
 
@@ -742,7 +771,7 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
         if (!t->visibleNow && !m_click.CursorCritical()) {
             // Left our entity list while we walked: walk to where it was.
             m_click.Abort(ctx);
-            EnterSeek(ctx);
+            EnterSeek();
         } else {
             m_click.UpdateTarget(MakeTarget(*t));
             if (m_click.CursorCritical()) m_pressed = true;
@@ -766,7 +795,12 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
             if (st == WorldClickStatus::Failed) {
                 const std::string why = m_click.FailReason();
                 if (why == Key("click_fail_no_move_key")) return Finish(ctx, TaskStatus::Failed, Tr("travel_why_no_move_key"));
-                // No path right now may be a passing block: give the planner time before the next try.
+                if (m_click.CutOff()) {   // no try used up; the deadline of this one goes on
+                    EnterSeek();
+                    m_retryAfterMs = ctx.now + kRetryPauseMs;
+                    return TaskStatus::Running;
+                }
+                // No way there from where we stand now: look again a little later.
                 const bool noPath = why == Key("click_fail_unreachable");
                 return AttemptFailed(ctx, why.empty() ? Tr("travel_why_click_failed") : Tr(why.c_str()),
                                      noPath ? kUnreachableRetryPauseMs : kRetryPauseMs);
@@ -778,16 +812,16 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
             return TaskStatus::Running;
         }
     }
-    if (m_phase != Phase::Seek) EnterSeek(ctx);
+    if (m_phase != Phase::Seek) EnterSeek();
 
-    // --- Seek: no clickable object in our entity list ---------------------------
+    // Seek: no clickable object in our entity list.
     Vec2 goal = m_anchor;
     float arrival = (std::max)(3.f, s.interactRange);
     if (t) {
         // Remembered from earlier: walk to where it stood until it shows up again.
         if (travel::LooksGone(*t, w.self.grid, ctx.now, kGoneNearCells, kGoneAfterMs)) {
             ctx.log.Add(LogCat::Travel, TrF("log_travel_gone", {{"object", word}, {"id", Num("%u", t->id)}}));
-            m_excludeId = t->id;
+            m_gone.push_back(t->id);
             m_targetId = 0;
             SetDetail(ctx, TrF("travel_detail_gone", {{"object", word}}));
             return TaskStatus::Running;
@@ -795,7 +829,7 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
         goal = t->grid;
         arrival = s.interactRange;
     }
-    const Walk wr = WalkToward(ctx, goal, arrival);
+    const Walk wr = WalkToward(ctx, goal, arrival, t ? PursueObject(t->id) : PursuePlace(static_cast<uint32_t>(m_vanishAtMs)));
     switch (wr) {
         case Walk::NoKey:
             return Finish(ctx, TaskStatus::Failed, Tr("travel_why_no_move_key"));

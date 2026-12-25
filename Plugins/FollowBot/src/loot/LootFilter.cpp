@@ -1,4 +1,3 @@
-// LootFilter.cpp - see LootFilter.h.
 #include "LootFilter.h"
 
 #include "../common/Strings.h"
@@ -33,7 +32,6 @@ CatOutcome EvaluateCategory(const LootItemInfo& item, const LootSettings& s) {
         if (item.rarity < 0) return CatOutcome::RarityUnknown;
         if (item.rarity < r.minRarity) return CatOutcome::RarityLow;
     }
-    // A category minimum value applies only when the price is known.
     if (r.minValue > 0.f && item.priceKnown && ComparedValue(item, s.valuePerCell) < r.minValue) return CatOutcome::ValueLow;
     return CatOutcome::Pass;
 }

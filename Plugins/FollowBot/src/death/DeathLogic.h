@@ -10,7 +10,6 @@
 
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <string>
 
 namespace fb::death {
@@ -31,14 +30,14 @@ inline constexpr int kButtonDepth = 6;         // search depth below death_scree
 // UI element flag: the button reacts to a click (clear = drawn greyed).
 inline constexpr uint32_t kButtonEnabledFlag = 0x2000;
 
-// After maxRetries clicks in a row the bot keeps trying, but slowly.
+// After maxRetries tries in a row the bot keeps trying, but only this often.
 inline constexpr uint64_t kSlowRetryMs = 15000;
 
 enum class RespawnPlace : uint8_t {
     Unknown = 0,   // the button's text could not be read or is not a known one
     Here,          // at a checkpoint / in this area
     Elsewhere,     // in town or the hideout: leaves the area
-    WaitForParty   // no respawn yet: party members can still revive you
+    WaitForParty   // no respawn yet: party members can still revive you, or the map owner respawns the party
 };
 
 inline RespawnPlace JudgeButtonText(const std::string& label) {
@@ -70,7 +69,7 @@ inline bool MayConfirm(const std::string& message, bool afterOwnClick, bool leav
     return IsOneOf(message, kLeaveAreaQuestions) && afterOwnClick && leaveArea;
 }
 
-// The wait after try number `tries` of this death.
+// The wait after try number `tries` in a row.
 inline uint64_t RetryDelayMs(int tries, const DeathSettings& s) {
     const uint64_t fast = static_cast<uint64_t>(s.retryIntervalMs);
     return tries >= s.maxRetries && fast < kSlowRetryMs ? kSlowRetryMs : fast;

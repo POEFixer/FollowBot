@@ -8,28 +8,11 @@
 
 namespace fb {
 
-const char* MoveStatusName(MoveStatus s) {
-    switch (s) {
-        case MoveStatus::Idle:         return "idle";
-        case MoveStatus::Moving:       return "moving";
-        case MoveStatus::Activating:   return "activation click";
-        case MoveStatus::Deferred:     return "cursor busy (other plugin)";
-        case MoveStatus::NoProjection: return "cannot project";
-        case MoveStatus::NoKey:        return "no move key";
-        case MoveStatus::Aborted:      return "aborted";
-    }
-    return "?";
-}
-
 namespace {
 // After a dodge, a sprint or an activation click the character may still be on
 // its way from that: its steps say nothing about the Move key.
 constexpr uint64_t kOtherMoveMs = 1000;
 }  // namespace
-
-// ---------------------------------------------------------------------------
-// Pure helpers
-// ---------------------------------------------------------------------------
 
 void MoveKeyProof::Observe(uint64_t now, const Vec2& pos, bool held, bool alone) {
     if (!held) {
@@ -86,8 +69,10 @@ bool Mover::StraightAhead(const std::vector<Vec2>& path, const Vec2& player, flo
     if (path.size() < 2) return true;
     size_t seg = 0;
     PolylineDistance(player, path, &seg);
-    float acc = 0.f;
-    Vec2 baseDir = Normalize(path[seg + 1] - path[seg]);
+    float t = 0.f;
+    PointSegmentDistance(player, path[seg], path[seg + 1], &t);
+    float acc = Dist(Lerp(path[seg], path[seg + 1], t), path[seg + 1]);   // to the first corner
+    const Vec2 baseDir = Normalize(path[seg + 1] - path[seg]);
     for (size_t i = seg + 1; i + 1 < path.size() && acc < cells; ++i) {
         const Vec2 d = path[i + 1] - path[i];
         acc += Length(d);
@@ -96,39 +81,38 @@ bool Mover::StraightAhead(const std::vector<Vec2>& path, const Vec2& player, flo
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Ticking
-// ---------------------------------------------------------------------------
-
 void Mover::BeginTick(const World& w, uint64_t now) {
     const bool fg = w.gate.foregroundExact;
-    if (fg && !m_wasForeground) m_needActivation = true;  // focus regained: PoE swallows the first click
+    if (fg && !m_wasForeground) m_needActivation = true;
     m_wasForeground = fg;
     if (!m_haveArea || w.gate.areaCounter != m_area) {
         if (m_haveArea) {
             m_needActivation = true;
-            m_zoneInMs = now;
-            m_zoneInPos = w.self.grid;
             m_ignited = false;
+            m_haveZoneInPos = false;
             m_moving = false;
-            m_sprinting = false;
         }
         m_area = w.gate.areaCounter;
         m_haveArea = true;
     }
     m_tickMs = now;
     if (m_sprinting) m_otherMoveMs = now;
-    m_keyProof.Observe(now, w.self.grid, m_moving && w.self.valid,
+    m_keyProof.Observe(now, w.self.grid, m_moving && w.self.HasPosition(),
                        m_otherMoveMs == 0 || now - m_otherMoveMs >= kOtherMoveMs);
-    if (!m_ignited) {
-        if (Dist(w.self.grid, m_zoneInPos) > 1.5f) m_ignited = true;
-        if (now - m_zoneInMs >= static_cast<uint64_t>(m_p.ignitionTimeoutMs)) m_ignited = true;
+    if (!m_ignited && w.self.HasPosition()) {
+        if (!m_haveZoneInPos) {   // the wait begins where the character is first read
+            m_haveZoneInPos = true;
+            m_zoneInPos = w.self.grid;
+            m_zoneInMs = now;
+        }
+        if (Dist(w.self.grid, m_zoneInPos) > 1.5f || now - m_zoneInMs >= static_cast<uint64_t>(m_p.ignitionTimeoutMs))
+            m_ignited = true;
     }
 }
 
 bool Mover::IgnitionPending(uint64_t now) const {
     if (m_ignited) return false;
-    return now - m_zoneInMs < static_cast<uint64_t>(m_p.ignitionTimeoutMs);
+    return !m_haveZoneInPos || now - m_zoneInMs < static_cast<uint64_t>(m_p.ignitionTimeoutMs);
 }
 
 void Mover::Stop(Actuator& act) {
@@ -140,14 +124,6 @@ void Mover::Stop(Actuator& act) {
     m_moving = false;
     m_haveLookahead = false;
     m_haveCursorTarget = false;
-}
-
-ActResult Mover::StopPrecise(const World& w, Actuator& act) {
-    Stop(act);
-    if (m_p.moveKey <= 0 || m_p.clickToMove) return ActResult::Ok;
-    Vec2 feet;
-    if (!ProjectWorld(w.proj, w.self.world, feet)) return ActResult::Refused;
-    return act.PressAt(m_p.moveKey, feet, 20);
 }
 
 ActResult Mover::Dodge(const World& w, const Vec2& dirGrid, Actuator& act) {
@@ -170,8 +146,12 @@ ActResult Mover::Dodge(const World& w, const Vec2& dirGrid, Actuator& act) {
 
 MoveStatus Mover::AimAndHold(const World& w, const Vec2& lookaheadGrid, bool isGoal, Actuator& act, uint64_t now) {
     if (MoveVk() <= 0) return MoveStatus::NoKey;
+    if (!w.self.HasPosition()) {   // not read this tick: no place to steer from
+        Stop(act);
+        return MoveStatus::NoProjection;
+    }
     if (act.CursorBusyByOther()) {
-        // Pick My Loot owns the cursor: hold still rather than walk toward its clicks.
+        // Another plugin (Pick My Loot) owns the cursor: hold still rather than walk toward its clicks.
         Stop(act);
         return MoveStatus::Deferred;
     }
@@ -194,7 +174,7 @@ MoveStatus Mover::AimAndHold(const World& w, const Vec2& lookaheadGrid, bool isG
     if (isGoal) {
         // Close to the final point: do not throw the cursor far past it.
         const float toTarget = Dist(playerScreen, targetScreen);
-        distPx = std::clamp(toTarget, 70.f, distPx);
+        distPx = std::clamp(toTarget, (std::min)(70.f, distPx), distPx);
     }
     const Vec2 cursor = CursorToward(playerScreen, targetScreen, distPx, safe);
 
@@ -271,9 +251,8 @@ MoveStatus Mover::Steer(const World& w, const std::vector<Vec2>& path, const Vec
 }
 
 MoveStatus Mover::SteerToward(const World& w, const Vec2& target, Actuator& act, uint64_t now) {
-    const MoveStatus st = AimAndHold(w, target, true, act, now);
-    if (st != MoveStatus::Moving && st != MoveStatus::Activating) ReleaseSprint(act, now);
-    return st;
+    ReleaseSprint(act, now);
+    return AimAndHold(w, target, true, act, now);
 }
 
 }  // namespace fb

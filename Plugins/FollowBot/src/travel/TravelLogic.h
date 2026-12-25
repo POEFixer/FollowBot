@@ -6,12 +6,13 @@
 // SDK: tests/test_travel.cpp.
 #pragma once
 
-#include "../nav/AStar.h"
+#include "../nav/NavGrid.h"
 #include "../world/World.h"
 #include "TravelSettings.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace fb::travel {
@@ -119,12 +120,12 @@ inline bool UsableTarget(const Interactable& it, const TravelSettings& s) {
 
 // Re-resolves the target every tick: the object with `id` when it is still
 // usable; otherwise the usable object of `kind` nearest to `anchor` (his last
-// position) within `maxDist` cells, objects seen this tick first. `excludeId`
-// (when not 0) is never picked as the fallback (an object that just failed).
+// position) within `maxDist` cells, objects seen this tick first. The `excluded`
+// ids are never picked as the fallback (objects that turned out to be gone).
 // nullptr when nothing qualifies. Allocation-free.
 inline const Interactable* ResolveTarget(const std::vector<Interactable>& list, uint32_t id, InteractKind kind,
                                          const Vec2& anchor, float maxDist, const TravelSettings& s,
-                                         uint32_t excludeId = 0) {
+                                         std::span<const uint32_t> excluded = {}) {
     if (id != 0) {
         for (const Interactable& it : list)
             if (it.id == id && it.kind == kind && UsableTarget(it, s)) return &it;
@@ -133,9 +134,9 @@ inline const Interactable* ResolveTarget(const std::vector<Interactable>& list, 
     float bestD = 0.f;
     bool bestVisible = false;
     for (const Interactable& it : list) {
-        if (it.kind != kind || (excludeId != 0 && it.id == excludeId) || !UsableTarget(it, s)) continue;
+        if (it.kind != kind || !UsableTarget(it, s)) continue;
         const float d = Dist(it.grid, anchor);
-        if (d > maxDist) continue;
+        if (d > maxDist || std::find(excluded.begin(), excluded.end(), it.id) != excluded.end()) continue;
         const bool better = !best || (it.visibleNow && !bestVisible) || (it.visibleNow == bestVisible && d < bestD);
         if (better) {
             best = &it;
@@ -157,18 +158,16 @@ inline float ReachPastRefused(PortalVerdict refused, const TravelSettings& s) {
 enum class Route : uint8_t { Unknown = 0, Yes, No };
 
 // Whether the area's own walkable grid (no temporary blocks) joins two places.
-// Searched from the far end first: the smaller side of a cut (an arena, an upper
-// floor) is exhausted quickly. Unknown when an end is not on walkable ground or
-// both searches hit their limit.
+// Unknown when an end has no walkable ground within `snapRadius`.
 inline Route RouteOnFoot(const NavGrid& grid, const Vec2& from, const Vec2& to, int snapRadius) {
-    AStarParams p;
-    p.wallPenalty = 0.f;
-    p.snapRadius = snapRadius;
-    p.smooth = false;
-    AStarResult r = FindPath(grid, nullptr, to, from, p);
-    if (r.fail == AStarFail::IterationCap) r = FindPath(grid, nullptr, from, to, p);
-    if (r.found) return Route::Yes;
-    return r.fail == AStarFail::NoPath ? Route::No : Route::Unknown;
+    const auto part = [&](const Vec2& p) {
+        int x = 0, y = 0;
+        return NearestPassable(grid, nullptr, NavGrid::CellOf(p.x), NavGrid::CellOf(p.y), snapRadius, x, y) ? grid.PartOf(x, y)
+                                                                                                            : 0u;
+    };
+    const uint32_t a = part(from), b = part(to);
+    if (a == 0 || b == 0) return Route::Unknown;
+    return a == b ? Route::Yes : Route::No;
 }
 
 // A remembered object (not in this tick's entity list) that has stayed unseen

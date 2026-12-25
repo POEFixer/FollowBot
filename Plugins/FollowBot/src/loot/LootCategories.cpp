@@ -1,5 +1,3 @@
-// LootCategories.cpp - see LootCategories.h. The path table is the only place
-// that knows the game's item folders.
 #include "LootCategories.h"
 
 #include "../common/Strings.h"
@@ -10,16 +8,14 @@ namespace {
 
 using C = ItemCategory;
 
-// Ordered: the first matching row wins, so the specific rows (quest, gold,
-// splinters, omens / essences / catalysts / emotions) come before the broad
-// folder rows. Sources: data/balance/baseitemtypes Id column (2026-12-17).
+// Ordered: the first matching row wins, so specific rows stand before the folder rows that hold them.
+// Source: the Id column of data/balance/baseitemtypes (2026-12-17).
 constexpr ItemPathRule kRules[] = {
     // Quest items: picked even with loot off (alwaysQuestItems).
     {"Metadata/Items/QuestItems/", nullptr, C::Quest},
     {"Metadata/Items/Quest/", nullptr, C::Quest},
     {"Metadata/Items/Heist/QuestItems/", nullptr, C::Quest},
 
-    // Gold piles.
     {"Metadata/Items/Currency/GoldCoin", nullptr, C::Gold},
 
     // Splinters combine into fragments (Breach Splinter, Splinter of Xoph..., but
@@ -60,7 +56,7 @@ constexpr ItemPathRule kRules[] = {
     {"Metadata/Items/Brequel/", nullptr, C::Currency},                             // Wombgifts
     {"Metadata/Items/Expedition/ExpeditionVendorCurrency", nullptr, C::Currency},  // artifacts
 
-    // Runes, soul cores, idols (one game folder).
+    // Runes, soul cores, idols.
     {"Metadata/Items/SoulCores/", nullptr, C::Runes},
     {"Metadata/Items/Runes/", nullptr, C::Runes},
     {"Metadata/Items/Socketables/", nullptr, C::Runes},
@@ -86,11 +82,10 @@ constexpr ItemPathRule kRules[] = {
 
     {"Metadata/Items/Jewels/", nullptr, C::Jewels},
 
-    // Flasks and charms (charms are Flasks/FourCharm*).
+    // Flasks and charms (charms are Flasks/FourCharm* or Charms/).
     {"Metadata/Items/Flasks/", nullptr, C::Flasks},
     {"Metadata/Items/Charms/", nullptr, C::Flasks},
 
-    // Equipment by class.
     {"Metadata/Items/Weapons/", nullptr, C::Weapons},
     {"Metadata/Items/Wands/", nullptr, C::Weapons},
     {"Metadata/Items/Staves/", nullptr, C::Weapons},
@@ -109,7 +104,7 @@ constexpr ItemCategory kDisplayOrder[] = {
 static_assert(sizeof(kDisplayOrder) / sizeof(kDisplayOrder[0]) == static_cast<size_t>(kItemCategoryCount),
               "every ItemCategory is listed once in the display order");
 
-// ASCII case-insensitive prefix test (paths are ASCII; no allocation).
+// ASCII case-insensitive (paths are ASCII), no allocation.
 bool StartsWithCI(std::string_view s, std::string_view prefix) {
     if (s.size() < prefix.size()) return false;
     for (size_t i = 0; i < prefix.size(); ++i)

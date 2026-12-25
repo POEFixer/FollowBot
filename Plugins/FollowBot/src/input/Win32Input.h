@@ -15,7 +15,6 @@
 namespace fb::win {
 
 POINT ClientToDesktop(HWND game, int x, int y);
-bool  DesktopToClient(HWND game, POINT desk, POINT& client);
 void  NormalizeAbsolute(POINT desk, LONG& nx, LONG& ny);
 
 bool MoveCursorDesktop(POINT desk);
@@ -38,7 +37,7 @@ bool VkEvent(int vk, bool down, HWND game, const POINT* client);
 // Unicode text (KEYEVENTF_UNICODE), surrogate pairs included.
 bool SendUnicodeText(const std::wstring& text);
 
-// Physical/logical state (GetAsyncKeyState high bit).
+// Down now (GetAsyncKeyState): the bot's own injected presses read as down too.
 bool IsKeyDown(int vk);
 // Both bits of one GetAsyncKeyState call: down now, and pressed since the last read
 // of this key (the read clears that mark, so two calls would lose it).

@@ -329,8 +329,8 @@ Empties the backpack into your **own stash** or the **guild stash**: the bot wal
 ## Files
 
 Everything lives in the plugin folder: `config/settings.json` (settings; a file that cannot be read is never
-overwritten - an unreadable one is kept as `settings.json.corrupt`), `logs/` (decision log when enabled),
-`dumps/` (tool output).
+overwritten - a damaged one is kept as `settings.json.corrupt`, one another program keeps open as
+`settings.json.unreadable`), `logs/` (decision log when enabled), `dumps/` (tool output).
 
 ## Notes
 

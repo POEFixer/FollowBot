@@ -1,14 +1,15 @@
 // TravelTask.h - follow the leader through the transition / portal he used
 // (design §5.7). Exclusive task, started by the Brain at step 4.
 //
-// Contract (the Brain relies on it):
+// The Brain relies on:
 //  - WantsToStart: the leader vanished (w.leader.vanish.active) with a kind the
 //    settings allow following through (Transition / BossArena:
 //    followTransitions, Portal: followPortals and a plausible portal kind, see
 //    TravelLogic.h), our area counter has not changed since, and this vanish
-//    (its atMs) has not already ended in Done / Failed. Never pre-clicks: only
-//    after he went through. A travel aborted by a hold or a preemption resumes
-//    for the same vanish with the attempts it has left (bounded).
+//    (its atMs) has not already ended in Done / Failed since Start and is not
+//    the one we are already beyond. Never pre-clicks: only after he went
+//    through. A travel aborted by a hold or a preemption resumes for the same
+//    vanish with the attempts it has left (bounded).
 //    Or, while he stays in sight: his position jumped away from next to a
 //    transition (LeaderState.jumps) to ground no walking route leads to, and we
 //    can walk to that transition. Decided once per jump, when the transition can
@@ -26,7 +27,9 @@
 //  - Tick: WorldClick (approach to interactRange, dwell hover, press) -> wait
 //    up to areaChangeTimeoutMs for OUR area counter to change, or for our own
 //    position to jump (stairs, a lift: the area stays the same) -> Done. Neither
-//    -> re-approach with a slightly different aim and retry (maxAttempts).
+//    -> re-approach with a slightly different aim and retry (maxAttempts). A
+//    click cut off by your own input is repeated and uses up no try. Taken
+//    through while the bot was held: noticed when the hold ends.
 //    Failure -> Failed with FailReason(); the Brain then lets FollowTask seek
 //    the last position. With seekOnFailure off the task instead stays Running,
 //    holding still where it is with the reason, until the leader shows up again,
@@ -39,8 +42,9 @@
 //    way again.
 //  - KeepThroughHold: Loading (the loading screen after the click is the goal)
 //    and PanelUnknown (the inventory listing restarts after a zone change).
-//  - AllowsCasts: Flask always; Self only while walking (never around the click
-//    or while the character walks into the object after it).
+//  - AllowsCasts: Flask always; Self while walking up (never around the click or
+//    while the character walks into the object after it); Self and Attack in the
+//    wait with seekOnFailure off.
 #pragma once
 
 #include "../brain/Task.h"
@@ -90,6 +94,10 @@ public:
 
     // The Brain: the character lives again, whoever respawned it.
     void OnRevived(BotContext& ctx);
+    // The Brain, on Start: what failed or was interrupted before may be tried again. The transitions we followed him
+    // through are kept, also one that took us through while the bot was stopped. Returns BotMemory::crossedVanishMs
+    // for the new run: the vanish we are still beyond, 0 = none (you may have walked the character back meanwhile).
+    uint64_t Restart(BotContext& ctx);
 
     const LocText& FailReason() const { return m_fail; }
 
@@ -109,16 +117,17 @@ private:
     travel::Route RouteToLeader(const BotContext& ctx) const;
     bool LeaderCutOff(const BotContext& ctx) const { return RouteToLeader(ctx) == travel::Route::No; }
     bool TookAnotherWay(const BotContext& ctx) const;
-    bool SelfJumped(const World& w, uint64_t now);
+    bool SelfJumped(const BotContext& ctx);
+    bool CrossedOver(BotContext& ctx);
     bool LedOutBefore(const World& w, const Vec2& object) const;
     void NoteLedOut();
     TaskStatus Finish(BotContext& ctx, TaskStatus st, const LocText& why);
     TaskStatus AttemptFailed(BotContext& ctx, const LocText& why, uint64_t pauseMs = 350);
     void BeginClick(BotContext& ctx, const Interactable& it);
-    void EnterSeek(BotContext& ctx);
+    void EnterSeek();
     void NewAttemptDeadline(const BotContext& ctx);
     WorldClickTarget MakeTarget(const Interactable& it) const;
-    Walk WalkToward(BotContext& ctx, const Vec2& goal, float arrival);
+    Walk WalkToward(BotContext& ctx, const Vec2& goal, float arrival, uint64_t pursuit);   // pursuit: PathPlanner::Update
     void SetDetail(BotContext& ctx, LocText text);
     void PublishObject(const BotContext& ctx, const Interactable& it);
 
@@ -133,7 +142,7 @@ private:
     InteractKind m_targetKind = InteractKind::Count;
     uint32_t     m_usedId = 0;              // the object he used (0 = none known)
     uint32_t     m_targetId = 0;            // the object being clicked now
-    uint32_t     m_excludeId = 0;           // an object that failed: not the fallback again
+    std::vector<uint32_t> m_gone;           // remembered objects that are gone: not picked until seen again
     Vec2         m_anchor;                  // where his object stood / his last position
     Vec2         m_leaderLast;
     uint32_t     m_startArea = 0;
@@ -159,12 +168,12 @@ private:
     Vec2         m_selfGrid;
     uint64_t     m_selfMs = 0;
     bool         m_pressed = false;         // the click is on its way or done
+    bool         m_interrupted = false;     // stopped (Abort) in that state: look once where we stand
     bool         m_crossed = false;         // it moved us inside this area
     // Progress.
     int      m_attempts = 0;                // failed cycles (approach + click + wait)
     int      m_resumes = 0;                 // restarts after an abort, same vanish
     uint64_t m_firstStartMs = 0;
-    uint64_t m_phaseMs = 0;                 // when the current phase began
     uint64_t m_clickMs = 0;                 // the press that should take us through
     uint64_t m_arrivedAnchorMs = 0;         // reached his last position without seeing the object
     uint64_t m_unreachableSinceMs = 0;

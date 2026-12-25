@@ -1,7 +1,4 @@
-// AStar.cpp - see AStar.h. The search core (node table, neighbour order,
-// relaxation, lazy duplicates) follows core/expedition/ExpeditionPathfinder.cpp;
-// the step cost adds the clearance penalty and passability goes through the
-// NavOverlay.
+// AStar.cpp - see AStar.h.
 #include "AStar.h"
 
 #include <algorithm>
@@ -11,19 +8,6 @@
 #include <utility>
 
 namespace fb {
-
-const char* AStarFailName(AStarFail f) {
-    switch (f) {
-        case AStarFail::None:         return "none";
-        case AStarFail::NoGrid:       return "no walkable grid";
-        case AStarFail::StartBlocked: return "start not walkable";
-        case AStarFail::GoalBlocked:  return "goal not walkable";
-        case AStarFail::TooFar:       return "goal too far";
-        case AStarFail::NoPath:       return "no path";
-        case AStarFail::IterationCap: return "search limit reached";
-    }
-    return "?";
-}
 
 namespace {
 
@@ -247,6 +231,13 @@ AStarResult FindPath(const NavGrid& grid, const NavOverlay* overlay, const Vec2&
 
     if (sx == gx && sy == gy) {
         finish({{sx, sy}}, 0.f);
+        return res;
+    }
+
+    // Temporary blocks only take cells away, so ends in two parts of the grid never
+    // meet: no search. An open door can join parts.
+    if (!(overlay && overlay->HasDoors()) && grid.PartOf(sx, sy) != grid.PartOf(gx, gy)) {
+        res.fail = AStarFail::NoPath;
         return res;
     }
 

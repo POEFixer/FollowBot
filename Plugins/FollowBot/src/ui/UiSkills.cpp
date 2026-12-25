@@ -1,7 +1,4 @@
-// UiSkills.cpp - the Skills tab: combat settings, the rule list (add,
-// duplicate, move, delete, enable, "add from the skill bar"), the editor of the
-// selected rule with every field, and Diagnostics (live skills, own and leader
-// buffs with copy buttons, each rule's "why not firing" line, the last rule).
+// The Skills tab: combat settings, the rule list, the editor of the selected rule, and Diagnostics.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
@@ -33,7 +30,6 @@ LocText                  g_barResult;        // result line of "Add rules from t
 
 constexpr size_t kMaxRules = 64;
 
-// Tables of keys (lang/en.json), translated where they are drawn.
 constexpr const char* kKindKeys[] = {I18n::Key("skills_kind_attack"), I18n::Key("skills_kind_self"),
                                      I18n::Key("skills_kind_leader"), I18n::Key("skills_kind_movement"),
                                      I18n::Key("skills_kind_flask")};
@@ -59,7 +55,8 @@ constexpr MouseButtonChoice kMouseButtons[] = {
     {0x06, I18n::Key("skills_mouse_5")},
 };
 
-// The keys a rule may not use, with what they are (the engine refuses them too): a key.
+// What the key is bound to when a rule may not use it (a key of lang/en.json), else nullptr. The engine
+// refuses these keys too.
 const char* ReservedKeyRole(int vk, const Settings& s, const Profile& p) {
     if (vk <= 0) return nullptr;
     const HotkeySettings& h = s.global.hotkeys;
@@ -73,14 +70,6 @@ const char* ReservedKeyRole(int vk, const Settings& s, const Profile& p) {
     return nullptr;
 }
 
-// Places the next item on this line when `width` still fits, else on a new one.
-void SameLineIfFits(float width) {
-    // After an item the cursor sits at the start of the next line: its right
-    // edge is the content region's right edge.
-    const float regionRight = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= regionRight) ImGui::SameLine();
-}
-
 bool StartsWith(const std::string& s, const char* prefix) { return s.rfind(prefix, 0) == 0; }
 
 // The status colour, from the reason's key: ready / fired / holding green, off grey.
@@ -92,7 +81,7 @@ ImVec4 StatusColor(const LocText& s) {
     return pal.TextSecondary;
 }
 
-// A distance where < 0 means "off": a checkbox + a slider (cells).
+// A distance where < 0 means "off": a checkbox and a slider.
 bool OptionalDistance(const char* label, const char* id, float* v, float defaultOn, const char* tip) {
     bool changed = false;
     bool on = *v >= 0.f;
@@ -103,8 +92,9 @@ bool OptionalDistance(const char* label, const char* id, float* v, float default
         changed = true;
     }
     if (on) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        const float width = ImGui::GetFontSize() * 8.0f;
+        ui::SameLineIfFits(width);
+        ImGui::SetNextItemWidth(width);
         char sid[64];
         std::snprintf(sid, sizeof(sid), "##%s", id);
         const std::string fmt = ui::Units(I18n::Key("unit_cells"), "%.0f");
@@ -113,7 +103,6 @@ bool OptionalDistance(const char* label, const char* id, float* v, float default
     return changed;
 }
 
-// Sorted unique non-empty names of live skills / buffs (anything with `.name`).
 template <class T>
 std::vector<std::string> UniqueNames(const std::vector<T>& items) {
     std::vector<std::string> out;
@@ -125,8 +114,7 @@ std::vector<std::string> UniqueNames(const std::vector<T>& items) {
     return out;
 }
 
-// A text field for a buff / skill name plus a "Pick" button listing the live
-// names of `items` (built only while the list is open).
+// A name field and a "Pick" button that lists the live names of `items` (anything with `.name`).
 template <class T>
 bool NameField(const char* id, const char* hint, std::string& text, const std::vector<T>& items,
                const char* emptyNote, const char* tip) {
@@ -169,7 +157,6 @@ bool NameField(const char* id, const char* hint, std::string& text, const std::v
     return changed;
 }
 
-// A buff table with copy-on-click names and a "Copy all" button.
 void BuffTable(const char* id, const std::vector<BuffInfo>& buffs, const char* emptyText) {
     ImGui::PushID(id);
     if (buffs.empty()) {
@@ -229,7 +216,6 @@ void FollowBotPlugin::DrawTabSkills() {
     const char* ms = I18n::Key("unit_ms");
     ImGui::PushID("skillsTab");
 
-    // --- Combat -------------------------------------------------------------------
     PluginUi::BeginCard("##combat");
     Heading(ICON_FA_SHIELD_HALVED, I18n::Tr("skills_combat"), I18n::Tr("skills_combat_help"));
     changed |= Check(I18n::Tr("skills_on"), "skillsOn", &sk.enabled, I18n::Tr("skills_on_tip"));
@@ -278,7 +264,6 @@ void FollowBotPlugin::DrawTabSkills() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Rule list ----------------------------------------------------------------
     auto& rules = sk.rules;
     if (g_selected >= static_cast<int>(rules.size())) g_selected = static_cast<int>(rules.size()) - 1;
     PluginUi::BeginCard("##rules");
@@ -322,7 +307,6 @@ void FollowBotPlugin::DrawTabSkills() {
         ImGui::EndTable();
     }
 
-    // Buttons.
     const bool haveSel = g_selected >= 0 && g_selected < static_cast<int>(rules.size());
     ImGui::BeginDisabled(rules.size() >= kMaxRules);
     if (ImGui::Button(ui::IconLabel(ICON_FA_PLUS, I18n::Tr("skills_add"), "addRule").c_str())) {
@@ -335,7 +319,7 @@ void FollowBotPlugin::DrawTabSkills() {
     }
     Tip(I18n::Tr("skills_add_tip"));
     const std::string dupLabel = ui::IconLabel(ICON_FA_CLONE, I18n::Tr("profile_duplicate"), "dupRule");
-    SameLineIfFits(PluginUi::ButtonWidth(dupLabel.c_str()));
+    ui::SameLineIfFits(PluginUi::ButtonWidth(dupLabel.c_str()));
     ImGui::BeginDisabled(!haveSel);
     if (PluginUi::SubtleButton(dupLabel.c_str()) && haveSel) {
         SkillRule copy = rules[static_cast<size_t>(g_selected)];
@@ -349,7 +333,7 @@ void FollowBotPlugin::DrawTabSkills() {
     ImGui::EndDisabled();
     Tip(I18n::Tr("skills_duplicate_tip"));
     const std::string upLabel = ui::IconLabel(ICON_FA_ARROW_UP, I18n::Tr("skills_up"), "upRule");
-    SameLineIfFits(PluginUi::ButtonWidth(upLabel.c_str()));
+    ui::SameLineIfFits(PluginUi::ButtonWidth(upLabel.c_str()));
     ImGui::BeginDisabled(!haveSel || g_selected == 0);
     if (PluginUi::SubtleButton(upLabel.c_str()) && haveSel && g_selected > 0) {
         std::swap(rules[static_cast<size_t>(g_selected)], rules[static_cast<size_t>(g_selected - 1)]);
@@ -359,7 +343,7 @@ void FollowBotPlugin::DrawTabSkills() {
     ImGui::EndDisabled();
     Tip(I18n::Tr("skills_up_tip"));
     const std::string downLabel = ui::IconLabel(ICON_FA_ARROW_DOWN, I18n::Tr("skills_down"), "downRule");
-    SameLineIfFits(PluginUi::ButtonWidth(downLabel.c_str()));
+    ui::SameLineIfFits(PluginUi::ButtonWidth(downLabel.c_str()));
     ImGui::BeginDisabled(!haveSel || g_selected + 1 >= static_cast<int>(rules.size()));
     if (PluginUi::SubtleButton(downLabel.c_str()) && haveSel && g_selected + 1 < static_cast<int>(rules.size())) {
         std::swap(rules[static_cast<size_t>(g_selected)], rules[static_cast<size_t>(g_selected + 1)]);
@@ -369,7 +353,7 @@ void FollowBotPlugin::DrawTabSkills() {
     ImGui::EndDisabled();
     Tip(I18n::Tr("skills_down_tip"));
     const std::string delLabel = ui::IconLabel(ICON_FA_TRASH, I18n::Tr("profile_delete"), "delRule");
-    SameLineIfFits(PluginUi::ButtonWidth(delLabel.c_str()));
+    ui::SameLineIfFits(PluginUi::ButtonWidth(delLabel.c_str()));
     ImGui::BeginDisabled(!haveSel);
     if (PluginUi::SubtleButton(delLabel.c_str())) ImGui::OpenPopup("##confirmDelete");
     ImGui::EndDisabled();
@@ -391,7 +375,7 @@ void FollowBotPlugin::DrawTabSkills() {
             if (s.onBar && !s.name.empty()) bar.push_back(&s);
         std::sort(bar.begin(), bar.end(), [](const SkillInfo* a, const SkillInfo* b) { return a->barSlot < b->barSlot; });
         const std::string barLabel = ui::IconLabel(ICON_FA_WAND_MAGIC_SPARKLES, I18n::Tr("skills_from_bar"), "fromBar");
-        SameLineIfFits(PluginUi::ButtonWidth(barLabel.c_str()));
+        ui::SameLineIfFits(PluginUi::ButtonWidth(barLabel.c_str()));
         ImGui::BeginDisabled(bar.empty() || rules.size() >= kMaxRules);
         if (PluginUi::SubtleButton(barLabel.c_str())) {
             int added = 0, skipped = 0;
@@ -427,14 +411,12 @@ void FollowBotPlugin::DrawTabSkills() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Rule editor --------------------------------------------------------------
     if (g_selected >= 0 && g_selected < static_cast<int>(rules.size())) {
         SkillRule& r = rules[static_cast<size_t>(g_selected)];
         const AimKind aim = AimOf(r);
         ImGui::PushID(g_selected);
         ImGui::BeginDisabled(!sk.enabled);
 
-        // Basics.
         PluginUi::BeginCard("##ruleBasics");
         const std::string title =
             I18n::TrF("skills_rule_title", {{"number", Num("%d", g_selected + 1)}, {"label", ui::RuleLabel(r.label)}});
@@ -459,8 +441,8 @@ void FollowBotPlugin::DrawTabSkills() {
                 changed = true;
             }
             col.RowNoWidth(I18n::Tr("skills_col_key"));
-            if (PluginUi::HotkeyCapture("##key", &r.key, I18n::Tr("skills_key_tip"), true)) changed = true;
-            ImGui::SameLine();
+            if (ui::CaptureKey("##key", &r.key, I18n::Tr("skills_key_tip"), m_waitReleaseVk)) changed = true;
+            ui::SameLineIfFits(PluginUi::ButtonWidth(ICON_FA_COMPUTER_MOUSE));
             if (PluginUi::SubtleButton(ICON_FA_COMPUTER_MOUSE "###mouseKey")) ImGui::OpenPopup("##mousePick");
             Tip(I18n::Tr("skills_mouse_tip"));
             if (ImGui::BeginPopup("##mousePick")) {
@@ -573,7 +555,6 @@ void FollowBotPlugin::DrawTabSkills() {
         PluginUi::EndCard();
         ImGui::Spacing();
 
-        // Conditions.
         PluginUi::BeginCard("##ruleConds");
         Heading(ICON_FA_FILTER, I18n::Tr("skills_when_fires"), I18n::Tr("skills_when_fires_help"));
         {
@@ -684,7 +665,6 @@ void FollowBotPlugin::DrawTabSkills() {
         PluginUi::EndCard();
         ImGui::Spacing();
 
-        // Flask.
         PluginUi::BeginCard("##ruleFlask");
         Heading(ICON_FA_FLASK, I18n::Tr("skills_kind_flask"), I18n::Tr("skills_flask_help"));
         if (r.kind != RuleKind::Flask) Hint(I18n::Tr("skills_flask_only"));
@@ -720,7 +700,6 @@ void FollowBotPlugin::DrawTabSkills() {
         ImGui::Spacing();
     }
 
-    // --- Diagnostics -------------------------------------------------------------------
     if (PluginUi::BeginDiagnostics(I18n::Tr("skills_diag_tip"), "skillsDiag")) {
         if (!v) {
             Hint(I18n::Tr("common_no_data_enabled"));

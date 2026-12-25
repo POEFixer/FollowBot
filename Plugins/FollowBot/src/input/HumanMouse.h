@@ -1,13 +1,12 @@
 // HumanMouse.h - human-like cursor trajectories for clicks (design §5.3).
 //
-// Port of POEFixer/core/HumanMouseTrajectory.h (ours; the old FollowBot's copy
-// was byte-identical): SigmaDrift model - Fitts' law timing, log-normal primary
-// and corrective sub-movements, direction-dependent curvature,
-// Ornstein-Uhlenbeck drift, 8-12 Hz tremor and signal-dependent noise.
+// Port of POEFixer/core/HumanMouseTrajectory.h: SigmaDrift model - Fitts' law
+// timing, log-normal primary and corrective sub-movements, direction-dependent
+// curvature, Ornstein-Uhlenbeck drift, 8-12 Hz tremor and signal-dependent noise.
 // Differences: the replay is CANCELLABLE (an abort callback is polled between
 // samples) and moves the cursor with SendInput absolute moves, never
-// SetCursorPos. Used for clicks only, never for move steering (a blocking
-// trajectory per re-aim is what made the old bot lag behind its target).
+// SetCursorPos. For clicks only, never for move steering: a blocking trajectory
+// per re-aim makes the bot lag behind its target.
 #pragma once
 
 #include "Win32Input.h"
@@ -55,8 +54,7 @@ struct Config {
     double speed_factor = 1.0;   // lower = faster
 };
 
-// The bot's profile: speed, curvature and tremor scale the defaults (the
-// design's "fast profile": speed 0.45, low curvature / tremor, no overshoot).
+// The bot's profile: the settings (HumanSettings) scale the defaults, and it never overshoots.
 inline Config MakeConfig(double speed, double curvature, double tremor) {
     Config c;
     c.speed_factor = std::clamp(speed, 0.2, 3.0);
@@ -190,9 +188,7 @@ inline std::vector<TrajectoryPoint> Generate(double x0, double y0, double x1, do
     return result;
 }
 
-// Replays a trajectory with SendInput absolute moves on a QPC clock. Polls
-// `abort` between samples; returns false when aborted (the cursor stays where
-// the replay stopped).
+// Blocks for the length of the trajectory. False when aborted: the cursor stays where the replay stopped.
 inline bool Replay(const std::vector<TrajectoryPoint>& traj, const std::function<bool()>& abort) {
     if (traj.empty()) return true;
     LARGE_INTEGER freq, start, now;

@@ -4,8 +4,6 @@
 
 #include <Windows.h>
 
-#include <algorithm>
-#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,18 +61,16 @@ inline bool ContainsCI(std::string_view hay, std::string_view needle) {
     return FoldCase(hay).find(FoldCase(needle)) != std::string::npos;
 }
 
-// The decision log filter: a line is shown when the filter (any letter case, any script)
-// is part of the line as the Debug tab shows it in the program language, or of its
-// English text (the log file's and the Copy button's words, so a filter copied from a
-// bug report or the log file finds the line in every program language).
+// The decision log filter (any letter case, any script): it matches the line as the Debug tab
+// shows it, or its English text, so words copied from the log file or a bug report find the
+// line in every program language.
 inline bool MatchesLogFilter(std::string_view shown, std::string_view english, std::string_view filter) {
     if (filter.empty()) return true;
     return ContainsCI(shown, filter) || ContainsCI(english, filter);
 }
 
-// Keeps the first `maxChars` characters (UTF-8 code points) of `s`, never part of one: a
-// game or localized text is cut by characters, never by bytes (a byte cut splits a
-// Russian or Thai character). Returns whether anything was cut.
+// Keeps the first `maxChars` characters (UTF-8 code points) of `s`, never part of one.
+// Returns whether anything was cut.
 inline bool CutToChars(std::string& s, size_t maxChars) {
     size_t chars = 0;
     for (size_t i = 0; i < s.size(); ++i) {
@@ -86,6 +82,14 @@ inline bool CutToChars(std::string& s, size_t maxChars) {
         ++chars;
     }
     return false;
+}
+
+// Cuts a UTF-8 string to at most `maxBytes` without splitting a character.
+inline void TruncateUtf8(std::string& s, size_t maxBytes) {
+    if (s.size() <= maxBytes) return;
+    size_t n = maxBytes;
+    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
+    s.resize(n);
 }
 
 inline bool StartsWith(std::string_view s, std::string_view prefix) {

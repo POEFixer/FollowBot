@@ -1,30 +1,19 @@
-// PickupTask.h - pick up wanted ground items (design §5.9). Exclusive task,
-// started by the Brain at step 7.
+// Picks up wanted ground items. An exclusive task; a vanish the bot follows preempts it (Brain).
 //
-// Contract (this interface is final):
-//  - WantsToStart: loot enabled (or a quest item), not in town / hideout unless
-//    lootInTownHideout, the leader within maxLeaderDistance and the item within
-//    that distance of the leader, no hostile within enemyRadius unless
-//    lootDuringCombat, a candidate that `fits` (else mem.inventoryFull = true,
-//    which feeds the stash trigger). Updates the scanner (requests
-//    req.groundItems / req.inventoryFast as needed).
-//  - Tick: WorldClick on the item (pickupRange, label offset labelOffsetPx up),
-//    wait for the entity to vanish (vanishWaitMs, extended to
-//    vanishWaitMovingMs while still walking toward it); success -> next item
-//    or Done; failure -> attempts++ (maxAttempts) -> mem.Blacklist(id,
-//    blacklistMs). Max continuous time maxContinuousMs, then Done (yield to
-//    Follow). Abort itself (Failed) when the leader is farther than
-//    maxLeaderDistance + preemptLeaderExtra, or enemies appear (unless allowed).
-//  - AllowsCasts: Flask always; Self / Attack only while approaching.
-//
-// Details: without a configured leader the leader rules do not apply; with one
-// he must be in sight. "No hostile within enemyRadius" is checked around us and
-// around the item. An unreachable item (or one we got stuck on the way to) is
-// blacklisted at once; a refused input (the game lost focus, a stop is pending)
-// costs no attempt. After yielding (max continuous time) the task does not
-// start again for yieldCooldownMs, after a preemption for 1 s. The
-// inventory-full flag is set when a wanted item finds no room and cleared once
-// the backpack has more free cells than at that moment (stashed or used up).
+// - Starts outside town / hideout only (unless lootInTownHideout), with the leader in sight and within
+//   maxLeaderDistance of us and of the item (no such rule without a configured leader), and with no hostile
+//   within enemyRadius of us or of the item (unless lootDuringCombat).
+// - A wanted item without room sets mem.inventoryFull, which feeds the stash trigger; it is cleared once the
+//   backpack has more free cells than at that moment (stashed or used up).
+// - Each item: WorldClick, then VanishWatch. After maxAttempts failed attempts it is blacklisted for
+//   blacklistMs; at once when no path leads to it or we got stuck on the way. A refused input (the game lost
+//   focus, a stop is pending) costs no attempt.
+// - A run ends Done after maxContinuousMs and yields to Follow for yieldCooldownMs. It ends Failed when the
+//   leader left or is farther than maxLeaderDistance + preemptLeaderExtra, or enemies appear, and does not
+//   start again for 1 s.
+// - The scan radius decides what to start; a target under way is kept beyond it (the way round a wall). A run
+//   that ends on a long way to a target the leader is still near counts as an attempt at it (OnALongWay), or
+//   the same walk would begin again and again.
 #pragma once
 
 #include "../brain/Task.h"
@@ -37,7 +26,7 @@
 
 namespace fb {
 
-// The vanish check after a pickup click. Pure (tested).
+// The vanish check after a pickup click.
 class VanishWatch {
 public:
     enum class Result : uint8_t { Pending = 0, Vanished, TimedOut };
@@ -56,7 +45,6 @@ public:
     bool Approaching(uint64_t now) const { return m_lastApproachMs != 0 && now - m_lastApproachMs <= kAfterApproachMs; }
 
 private:
-    uint64_t m_clickMs = 0;
     uint64_t m_deadlineMs = 0;
     uint64_t m_capMs = 0;
     uint64_t m_lastApproachMs = 0;
@@ -73,6 +61,8 @@ public:
     TaskStatus Tick(BotContext& ctx) override;
     void Abort(BotContext& ctx) override;
     bool AllowsCasts(CastClass c) const override;
+    // The panel listing is late after a long click (a slow cursor): the wait for the item goes on after it.
+    bool KeepThroughHold(GateReason r) const override { return r == GateReason::PanelUnknown; }
 
     // Keeps the scanner (and its Diagnostics) live while the bot holds or is
     // stopped; does nothing unless the settings tab asked for Diagnostics
@@ -100,6 +90,9 @@ private:
     const char* PreemptReason(const BotContext& ctx) const;
     const LootCandidate* ChooseTarget(const BotContext& ctx, bool* anyNoRoom) const;
     bool StillWanted(const BotContext& ctx) const;
+    // Still on the way to a target the leader has not walked away from: the way there is
+    // what ends this run.
+    bool OnALongWay(const BotContext& ctx) const;
     void BeginTarget(BotContext& ctx, const LootCandidate& c);
     // `why`: a key (lang/en.json).
     void AttemptFailed(BotContext& ctx, const char* why);
@@ -112,6 +105,7 @@ private:
     WorldClick  m_click;
     uint32_t    m_targetId = 0;
     uint64_t    m_startMs = 0;
+    uint64_t    m_targetSinceMs = 0;   // when the approach to this target began
     std::unordered_map<uint32_t, int> m_attempts;
 
     Phase        m_phase = Phase::Choose;
@@ -120,6 +114,8 @@ private:
     LootItemInfo m_targetInfo;
     std::string  m_targetName;
     VanishWatch  m_vanish;
+    bool         m_vanishRuns = false;     // m_vanish was started for this click
+    float        m_clickDist = 0.f;        // cells to the item when it was clicked
     uint64_t     m_cooldownUntilMs = 0;
     uint32_t     m_area = 0;
     bool         m_haveArea = false;

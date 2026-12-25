@@ -1,35 +1,19 @@
-// LootScanner.h - turns this tick's ground items (World::items) into resolved,
-// filtered pickup candidates (design §5.9). Adapter: the inner item resolution
-// (Entities.GetWorldItemInner, Inventory.ReadItem*, Components.ReadBase for the
-// size, Prices.LookupPriceByItem / LookupPrice) happens in LootScanner.cpp through
-// BotContext::sdk.
+// Turns this tick's ground items (World::items) into resolved, filtered pickup candidates.
 //
-// Contract (this interface is final):
-//  - Update: at most every 150 ms; resolves new items (cache per entity id until
-//    the area changes, unresolved retried at most once a second), prices
-//    memoised per base + rarity for the area with priceLookupBudget lookups
-//    per pass, classifies (LootCategories), filters (LootFilter), and keeps the
-//    wanted ones within scanRadius sorted nearest first, with `fits` = a free
-//    backpack rectangle exists for the item's size (InventoryModel).
-//  - Without an SDK (tests) Update does nothing.
+// Update does at most one pass per 150 ms: it resolves new items (cached per entity id until the area
+// changes, at most 24 reads per pass, an unreadable item retried at most once a second), prices, classifies
+// and filters them, and judges whether each fits the backpack.
 //
-// Details: prices are looked up only while a rule uses them (the value rule
-// or a category minimum value) or the Diagnostics list is open: a host lookup
-// that misses scans the whole price list. A host that prices by item (POEFixer
-// 371+) is asked by the item itself, in every game language, and items of one
-// base (a unique: one base and unique name) share the answer; an older host is
-// asked by the name the game shows: a unique by its unique name, stackable loot
-// by its base name. Magic / rare equipment has no price.
-// New items are read at most 24 per pass (a fresh area can hold 100+).
+// Prices are looked up only while a rule uses them (the value rule, a category minimum) or the Diagnostics
+// list is open, priceLookupBudget per pass: a host lookup that misses scans the whole price list. An answer
+// is kept for the area under the item's identity (ItemPriceKey), or under the shown name on a host that
+// cannot price by item. Magic and rare equipment has no price.
 //
-// Layout: Update (LootScanner.cpp, plugin build only) wraps the PluginSDK in an
-// ILootHost and calls UpdateWith, the pure core. UpdateWith, Clear and
-// NotePickedUp are defined in LootScanCore.h: a file that calls them includes
-// it. The unit tests link their own Update that drives UpdateWith with a fake
-// host (tests/test_loot.cpp).
+// Update (LootScanner.cpp, plugin build only) does nothing without an SDK; it calls UpdateWith, the core in
+// LootScanCore.h. The unit tests link their own Update with a fake host.
 //
-// Threads: everything runs on the worker except RequestDiagnostics /
-// Diagnostics, which the settings tab calls from the render thread.
+// Threads: everything runs on the worker except RequestDiagnostics / Diagnostics, which the settings tab
+// calls from the render thread.
 #pragma once
 
 #include "../brain/Task.h"
@@ -50,13 +34,12 @@ struct LootCandidate {
     GroundItem   item;
     LootItemInfo info;
     LootDecision decision;
-    bool         fits = true;         // a free backpack rectangle exists (or no room is needed)
+    bool         fits = true;         // room in the backpack: a rectangle, a stack, or none needed
     bool         blacklisted = false; // gave up on it for a while (All() only)
 };
 
 // One row of the Diagnostics list (published for the render thread).
 struct LootDiagRow {
-    uint32_t     id = 0;
     std::string  name;                // unique name, else base name, else the path's last part
     ItemCategory category = ItemCategory::Other;
     int          rarity = -1;
@@ -80,7 +63,6 @@ struct LootDiagnostics {
     int          freeCells = 0;       // backpack (incl. items picked since the last read)
     bool         inventoryFull = false;
     size_t       priceMemo = 0;       // memoised price answers
-    uint64_t     priceRevision = 0;
     RefCurrency  currency = RefCurrency::Exalted;
 };
 
@@ -92,7 +74,7 @@ public:
 
     // Wanted items, nearest first (blacklisted ones excluded).
     const std::vector<LootCandidate>& Candidates() const { return m_candidates; }
-    // Every resolved item of the last pass with its decision (Diagnostics).
+    // Every resolved item of the last pass with its decision, nearest first.
     const std::vector<LootCandidate>& All() const { return m_all; }
 
     // The next Update runs a pass at once (after a pickup, the list changed).
@@ -110,8 +92,6 @@ public:
     // A pickup is counted on top of the last read, which may already hold it.
     bool PickupsPending() const { return !m_pending.empty(); }
     uint64_t Passes() const { return m_passes; }
-    int PriceLookups() const { return m_priceLookups; }   // host lookups since the last Clear
-    int Resolves() const { return m_resolves; }           // host resolutions since the last Clear
 
     // Render thread: ask for a Diagnostics snapshot (published while asked for
     // within the last second) and read the latest one.
@@ -135,8 +115,8 @@ private:
         LootItemKeys keys;
         bool         priceDone = false;   // looked up (or nothing to look up)
         bool         priceTrusted = false;
-        // The host could not read the item by itself (its item data still downloading): the
-        // price came by name and is asked by item again from this time (0 = not so).
+        // Priced by name because the host could not read the item (its item data still downloading): asked
+        // by item again from this time; 0 = not so.
         uint64_t     priceRetryAtMs = 0;
         float        unitChaos = 0.f, unitDivine = 0.f, unitExalt = 0.f;
         uint64_t     decidedFor = 0;      // settings fingerprint the decision belongs to
@@ -170,8 +150,6 @@ private:
     int      m_freeCells = kBackpackCells;
     bool     m_freeCellsKnown = false;
     uint64_t m_passes = 0;
-    int      m_priceLookups = 0;
-    int      m_resolves = 0;
 
     mutable std::mutex m_diagMu;
     std::shared_ptr<const LootDiagnostics> m_diag;

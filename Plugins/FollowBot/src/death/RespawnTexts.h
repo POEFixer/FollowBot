@@ -1,5 +1,5 @@
 // RespawnTexts.h - what the game writes on the death screen, in every client language
-// (ClientStrings and ClientStrings2, unpack 17.12.2026). The texts are the only mark that
+// (ClientStrings and ClientStrings2, unpack 24.12.2026). The texts are the only mark that
 // tells where the one respawn button leads and which question a window asks, and the host
 // hands plugins only a few of the game's texts, none of these. A text that is not listed (a
 // patch changed it, another language) is unknown: the bot then takes no risk with it.
@@ -69,7 +69,7 @@ inline constexpr const char* kRespawnElsewhere[] = {
     "Sığınakta Diril",
 };
 
-// No respawn yet: party members can still revive you.
+// No respawn yet: party members can still revive you, or the map owner respawns the party.
 inline constexpr const char* kWaitForParty[] = {
     "Wait for Party Members to Revive you",
     "Attendez que des membres du groupe vous ressuscitent",
@@ -82,6 +82,17 @@ inline constexpr const char* kWaitForParty[] = {
     "รอรับการคืนชีพจากสมาชิกปาร์ตี้",
     "等待隊伍成員復甦你",
     "Parti üyelerinin seni diriltmesini bekle",
+    "Wait for the Map Owner to respawn the party",
+    "Attendez que le propriétaire de la Carte ressuscite le groupe",
+    "Warte, bis der Kartenbesitzer die Gruppe wiederbelebt",
+    "マップ所有者がパーティーを復活させるのを待つ",
+    "지도 소유자가 파티를 재소환하기를 기다리십시오",
+    "Aguarde o dono do mapa reviver o grupo",
+    "Дождитесь, пока владелец карты не возродит группу",
+    "Espera a que el dueño del mapa resucite al grupo",
+    "รอรับการคืนชีพของปาร์ตี้จากเจ้าของแผนที่",
+    "等待地圖擁有者復活隊伍",
+    "Harita sahibinin partiyi yeniden canlandırmasını bekle",
 };
 
 // The notice about respawning after a map boss was started.

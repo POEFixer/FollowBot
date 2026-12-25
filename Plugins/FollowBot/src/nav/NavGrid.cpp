@@ -1,7 +1,9 @@
 // NavGrid.cpp - see NavGrid.h.
 #include "NavGrid.h"
 
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 
 namespace fb {
 
@@ -96,9 +98,51 @@ void NavGrid::BuildClearance() {
         if (c == kUnset) c = kMaxClearance;
 }
 
-// ---------------------------------------------------------------------------
-// NavOverlay
-// ---------------------------------------------------------------------------
+void NavGrid::BuildParts() const {
+    // Runs of walkable cells, joined with the runs they touch in the row above.
+    std::vector<uint32_t> parent;
+    const auto root = [&parent](uint32_t i) {
+        while (parent[i] != i) i = parent[i] = parent[parent[i]];
+        return i;
+    };
+    m_rowRuns.reserve(static_cast<size_t>(m_h) + 1);
+    m_rowRuns.push_back(0);
+    size_t above = 0;
+    for (int y = 0; y < m_h; ++y) {
+        const size_t first = m_runs.size();
+        const uint8_t* row = m_cells.data() + Index(0, y);
+        for (int x = 0; x < m_w;) {
+            if (row[x] == 0) {
+                ++x;
+                continue;
+            }
+            Run r;
+            r.x0 = static_cast<uint16_t>(x);
+            while (x < m_w && row[x] != 0) ++x;
+            r.x1 = static_cast<uint16_t>(x - 1);
+            const uint32_t self = static_cast<uint32_t>(parent.size());
+            parent.push_back(self);
+            m_runs.push_back(r);
+            while (above < first && m_runs[above].x1 < r.x0) ++above;
+            for (size_t k = above; k < first && m_runs[k].x0 <= r.x1; ++k) {
+                const uint32_t a = root(static_cast<uint32_t>(k)), b = root(self);
+                if (a != b) parent[(std::max)(a, b)] = (std::min)(a, b);
+            }
+        }
+        above = first;
+        m_rowRuns.push_back(static_cast<uint32_t>(m_runs.size()));
+    }
+    for (size_t i = 0; i < m_runs.size(); ++i) m_runs[i].part = root(static_cast<uint32_t>(i)) + 1;
+}
+
+uint32_t NavGrid::PartOf(int x, int y) const {
+    if (!Walkable(x, y)) return 0;
+    std::call_once(m_partsOnce, [this] { BuildParts(); });
+    const auto begin = m_runs.begin() + m_rowRuns[static_cast<size_t>(y)];
+    const auto end = m_runs.begin() + m_rowRuns[static_cast<size_t>(y) + 1];
+    const auto after = std::upper_bound(begin, end, x, [](int cx, const Run& r) { return cx < static_cast<int>(r.x0); });
+    return std::prev(after)->part;   // a walkable cell lies in the last run that starts at or before it
+}
 
 void NavOverlay::AddBlock(const Vec2& center, int radius, uint64_t untilMs) {
     Block b;

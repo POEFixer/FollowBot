@@ -4,7 +4,6 @@
 
 #include "../../../../POEFixer/plugin_sdk/PluginSDK.h"
 #include "../brain/Task.h"
-#include "../common/Clock.h"
 #include "../common/Strings.h"
 #include "../nav/NavGrid.h"
 #include "../stash/StashDiag.h"
@@ -12,7 +11,6 @@
 #include "../travel/TravelLogic.h"
 #include "InventoryModel.h"
 
-#include <chrono>
 #include <optional>
 
 namespace fb {
@@ -21,6 +19,9 @@ namespace {
 
 using PluginSDK::Entity;
 using PluginSDK::EntityType;
+
+constexpr float kMonsterRangeCells = 150.f;
+constexpr float kItemRangeCells = 150.f;
 
 float GridScale(const PluginSDK::Snapshot& s) {
     return s.WorldToGridConvertor > 0.1f ? s.WorldToGridConvertor : kGridToWorld;
@@ -32,7 +33,7 @@ bool IsServerModEntity(const std::wstring& path) {
     return path.size() >= n && path.compare(0, n, kPrefix) == 0;
 }
 
-// A living hostile monster that can be fought (the Pick My Loot / Auto My Aim test).
+// A living hostile monster that can be fought.
 bool IsHostileMonster(const Entity& e) {
     if (!e.IsValid || e.IsSleeping || e.EntityType != EntityType::Monster || e.CurrentHP <= 0) return false;
     if (e.EntityState == PluginSDK::EntityState::MonsterFriendly) return false;
@@ -63,7 +64,10 @@ void WorldBuilder::Reset() {
     m_lastRouteMs = 0;
     m_scans.Reset();
     m_inv = InventoryState{};
+    m_haveDetails = false;
+    m_detailsSinceMs = 0;
     m_gridPtr = nullptr;
+    m_gridPin.reset();
     m_gridW = m_gridH = 0;
     m_lastGridPollMs = 0;
     m_nav.reset();
@@ -76,22 +80,25 @@ void WorldBuilder::Reset() {
     m_skillsMs = m_selfBuffsMs = m_leaderBuffsMs = m_flasksMs = 0;
 }
 
+void WorldBuilder::ForgetLeader() {
+    m_leader.Reset();
+    m_route.clear();
+    m_lastRouteMs = 0;
+}
+
 void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& p, uint64_t now) {
     w = World{};
-    w.nowMs = now;
-    w.tick = ++m_tick;
     if (!m_sdk) return;
     const PluginSDK::Context& sdk = *m_sdk;
 
-    // --- gate + players (one snapshot, players only) -------------------
+    // The gate, self and the players come from one snapshot.
     const PluginSDK::Snapshot snap = sdk.Game.GetSnapshot(EntityType::Player);
     GameGate& g = w.gate;
     g.attached = snap.IsAttached;
-    g.gameState = static_cast<int>(snap.State);
     g.inGame = snap.State == PluginSDK::GameState::InGame;
     g.loading = snap.State == PluginSDK::GameState::AreaLoading || snap.State == PluginSDK::GameState::Loading;
-    // PoE2 1.0: with the mouse interface the menu is a panel of the HUD and the state stays
-    // InGame; IsPaused knows both forms (POEFixer 402 or newer, the state alone before).
+    // With the mouse interface the menu is a panel of the HUD and the state stays InGame: only
+    // IsPaused knows it (POEFixer 402 or newer).
     g.escapeMenu = snap.State == PluginSDK::GameState::Escape || snap.IsPaused;
     HWND game = snap.GameWindow ? snap.GameWindow : sdk.Game.GetGameWindow();
     g.gameWindow = reinterpret_cast<uintptr_t>(game);
@@ -127,37 +134,32 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
         m_lastGridPollMs = 0;   // poll the grid at once
     }
 
-    // --- projection -----------------------------------------------------
     w.proj.valid = snap.ScreenWidth > 0 && snap.ScreenHeight > 0;
     for (int i = 0; i < 16; ++i) w.proj.m[i] = snap.WorldToScreenMatrix[i];
     w.proj.screenW = snap.ScreenWidth;
     w.proj.screenH = snap.ScreenHeight;
 
+    // Loading, the game menu, character select: the character is the one last read, and a leader is set or not.
+    w.self.name = m_selfName;
+    w.leader.configured = !p.leader.name.empty() || p.leader.autoPick;
     if (!g.inGame) {
         w.proj.height = m_height;
         return;
     }
     const float scale = GridScale(snap);
 
-    // --- self -------------------------------------------------------------
     SelfState& self = w.self;
     const Entity& pe = snap.Player;
     self.valid = pe.IsValid || snap.Vitals.IsValid;
     self.id = pe.Id;
-    self.address = pe.Address;
     self.actorAddr = pe.Components.Actor;
     self.buffsAddr = pe.Components.Buffs;
-    self.lifeAddr = pe.Components.Life;
-    self.renderAddr = pe.Components.Render;
     self.playerAddr = pe.Components.Player;
     self.grid = {pe.GridPositionX, pe.GridPositionY};
     self.world = {pe.WorldX, pe.WorldY, pe.WorldZ};
     const PluginSDK::Vitals& v = snap.Vitals;
-    self.hpCur = v.CurrentHP;
     self.hpMax = v.MaxHP;
-    self.esCur = v.CurrentES;
     self.esMax = v.MaxES;
-    self.mpCur = v.CurrentMP;
     self.mpMax = v.MaxMP;
     self.hpPct = static_cast<float>(v.HPPercent);
     self.esPct = static_cast<float>(v.ESPercent);
@@ -179,7 +181,6 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
     }
     self.name = m_selfName;
 
-    // --- other players ----------------------------------------------------
     for (const Entity& e : snap.Entities) {
         // Asleep: the game's leftover of somebody who is no longer here (the stash search asks the host
         // for sleeping entities too). Hosts up to 420 never say so: StashSearch.h keeps that search short.
@@ -191,7 +192,6 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
         pi.actorAddr = e.Components.Actor;
         pi.buffsAddr = e.Components.Buffs;
         pi.renderAddr = e.Components.Render;
-        pi.lifeAddr = e.Components.Life;
         pi.name = Narrow(e.PlayerName);
         pi.grid = {e.GridPositionX, e.GridPositionY};
         pi.world = {e.WorldX, e.WorldY, e.WorldZ};
@@ -202,17 +202,15 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
         w.others.push_back(std::move(pi));
     }
 
-    // --- walkable grid, terrain height ------------------------------------
     BuildNav(w, now);
     w.proj.height = m_height;
 
-    // --- interactables (before the leader: vanish classification uses them)
-    BuildInteractables(w, now);
+    // Before the leader: the vanish classification uses them
     if (req.interactablesNow) m_lastInteractMs = 0;
+    BuildInteractables(w, now);
 
-    // --- leader -----------------------------------------------------------
     LeaderObservation obs;
-    const int li = FindLeader(w.others, p.leader);
+    const int li = FindLeader(w.others, p.leader, m_leader.Picked(now, g.areaCounter, p.leader));
     if (li >= 0) {
         obs.found = true;
         obs.info = w.others[static_cast<size_t>(li)];
@@ -245,7 +243,18 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
     m_leader.Update(now, g.areaCounter, self.grid, obs, w.interactables, p.leader);
     w.leader = m_leader.State();
 
-    // --- monsters (every tick) ---------------------------------------------
+    if (p.details != m_haveDetails) {
+        // Nothing read before a pause may pass for fresh after it: the panels and the backpack are read anew,
+        // as in a new area.
+        m_haveDetails = p.details;
+        m_detailsSinceMs = now;
+        m_lastItemsMs = 0;
+        m_items.clear();
+        m_scans.Reset();
+        m_inv = InventoryState{};
+    }
+    if (!p.details) return;
+
     {
         const PluginSDK::Snapshot ms = sdk.Game.GetSnapshot(EntityType::Monster);
         m_hiddenMonsters.BeginTick(now, g.areaCounter);
@@ -258,13 +267,11 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
             if (!IsHostileMonster(e)) continue;
             const Vec2 grid{e.GridPositionX, e.GridPositionY};
             const float d = Dist(grid, self.grid);
-            if (d > p.monsterRange) continue;
+            if (d > kMonsterRangeCells) continue;
             Monster m;
             m.id = e.Id;
-            m.address = e.Address;
             m.buffsAddr = e.Components.Buffs;
             m.targetableAddr = e.Components.Targetable;
-            m.renderAddr = e.Components.Render;
             m.grid = grid;
             m.world = {e.WorldX, e.WorldY, e.WorldZ};
             m.rarity = e.Rarity;
@@ -279,7 +286,6 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
         }
     }
 
-    // --- ground items (cadence) ---------------------------------------------
     const uint64_t itemEvery = req.groundItems ? 150 : 500;
     if (m_lastItemsMs == 0 || now - m_lastItemsMs >= itemEvery) {
         m_lastItemsMs = now;
@@ -288,10 +294,8 @@ void WorldBuilder::Build(World& w, const WorldRequests& req, const BuildParams& 
     w.items = m_items;
     for (auto& it : w.items) it.dist = Dist(it.grid, self.grid);
 
-    // --- inventories ----------------------------------------------------------
     BuildInventory(w, req.inventoryFast, now);
 
-    // --- requested reads --------------------------------------------------------
     BuildRequested(w, req, now);
 }
 
@@ -365,7 +369,6 @@ void WorldBuilder::MergeStashObjects(std::vector<Interactable>& visible, uint64_
             if (merged) continue;
             Interactable it;
             it.id = o.EntityId;
-            it.address = o.EntityAddress;
             it.kind = kind;
             it.grid = grid;
             it.world = {o.WorldX, o.WorldY, o.WorldZ};
@@ -399,13 +402,11 @@ void WorldBuilder::MergeStashObjects(std::vector<Interactable>& visible, uint64_
 void WorldBuilder::BuildNav(World& w, uint64_t now) {
     if (m_lastGridPollMs != 0 && now - m_lastGridPollMs < 250) {
         w.nav = m_nav;
-        w.navGeneration = m_navGen;
         return;
     }
     m_lastGridPollMs = now;
     PluginSDK::WalkableGridHandle h = m_sdk->Terrain.GetWalkableGrid();
     if (h.Valid() && (h.Data() != m_gridPtr || h.Width() != m_gridW || h.Height() != m_gridH)) {
-        const auto t0 = std::chrono::steady_clock::now();
         auto grid = NavGrid::FromPacked(h.Data(), h.SizeBytes(), h.Width(), h.Height(), m_navGen + 1);
         if (grid) {
             m_nav = std::move(grid);
@@ -413,7 +414,7 @@ void WorldBuilder::BuildNav(World& w, uint64_t now) {
             m_gridPtr = h.Data();
             m_gridW = h.Width();
             m_gridH = h.Height();
-            m_navBuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            m_gridPin = std::make_shared<PluginSDK::WalkableGridHandle>(std::move(h));
             // The height grid belongs to the same area: pin the host buffer.
             auto hh = std::make_shared<PluginSDK::HeightGridHandle>(m_sdk->Terrain.GetHeightGrid());
             if (hh->Valid()) {
@@ -430,9 +431,9 @@ void WorldBuilder::BuildNav(World& w, uint64_t now) {
     } else if (!h.Valid()) {
         m_nav.reset();
         m_gridPtr = nullptr;
+        m_gridPin.reset();
     }
     w.nav = m_nav;
-    w.navGeneration = m_navGen;
 }
 
 void WorldBuilder::BuildInteractables(World& w, uint64_t now) {
@@ -455,17 +456,14 @@ void WorldBuilder::BuildInteractables(World& w, uint64_t now) {
                 if (tr.hasTriggerableBlockage) {
                     const auto tb = sdk.Components.ReadTriggerableBlockage(e.Components.TriggerableBlockage);
                     closed = tb.Valid && tb.IsClosed;
-                    tr.blockageClosed = closed;
                 }
                 const InteractKind kind = ClassifyInteractable(path, tr);
                 if (kind == InteractKind::Other) continue;
                 if (e.IsSleeping && kind != InteractKind::Stash && kind != InteractKind::GuildStash) continue;
                 Interactable it;
                 it.id = e.Id;
-                it.address = e.Address;
                 it.targetableAddr = e.Components.Targetable;
                 it.stateMachineAddr = e.Components.StateMachine;
-                it.transitionableAddr = e.Components.Transitionable;
                 it.kind = kind;
                 it.grid = {e.GridPositionX, e.GridPositionY};
                 it.world = {e.WorldX, e.WorldY, e.WorldZ};
@@ -474,10 +472,6 @@ void WorldBuilder::BuildInteractables(World& w, uint64_t now) {
                 if (it.targetableAddr) {
                     const auto t = sdk.Components.ReadTargetable(it.targetableAddr);
                     if (t.Valid) it.targetable = t.IsTargetable && !t.HiddenFromPlayer;
-                }
-                if (it.transitionableAddr) {
-                    const auto tr2 = sdk.Components.ReadTransitionable(it.transitionableAddr);
-                    if (tr2.Valid) it.transitionState = tr2.CurrentState;
                 }
                 if (kind == InteractKind::Portal && it.stateMachineAddr && HasPortalKind(path)) {
                     // MultiplexPortal's first shared state, "portal", is the portal kind.
@@ -508,7 +502,7 @@ void WorldBuilder::BuildItems(World& w) {
         gi.grid = {e.GridPositionX, e.GridPositionY};
         gi.world = {e.WorldX, e.WorldY, e.WorldZ};
         gi.dist = Dist(gi.grid, w.self.grid);
-        if (gi.dist > 150.f) continue;
+        if (gi.dist > kItemRangeCells) continue;
         m_items.push_back(std::move(gi));
     }
 }
@@ -565,7 +559,6 @@ void WorldBuilder::BuildInventory(World& w, bool fast, uint64_t now) {
             m_inv.stashOpen = ps.stashOpen;
             m_inv.guildOpen = ps.guildOpen;
             m_inv.openStashInventoryId = ps.openStashId;
-            m_inv.stashItemCount = ps.stashItemCount;
             m_inv.backpack = ps.backpack;
             m_inv.stash = ps.stash;
             ReadBackpack(w.gate.areaCounter);   // a full scan read it if it is on screen
@@ -593,13 +586,12 @@ void WorldBuilder::ReadBackpack(uint32_t area) {
         b.w = it.Width > 0 ? it.Width : 1;
         b.h = it.Height > 0 ? it.Height : 1;
         b.stack = it.StackCount;
-        b.isCurrency = it.IsCurrency;
         b.path = std::move(it.Path);
         b.baseName = std::move(it.BaseTypeName);
         b.uniqueName = std::move(it.UniqueName);
         r.items.push_back(std::move(b));
     }
-    if (!TakeBackpack(m_inv, area, std::move(r))) return;
+    if (!TakeBackpack(m_inv, area, m_detailsSinceMs, std::move(r))) return;
     // The Stash tab's protected-cells editor shows what is in the backpack.
     uint64_t mask = 0;
     for (int i = 0; i < kBackpackCells; ++i)
@@ -627,7 +619,6 @@ void WorldBuilder::BuildRequested(World& w, const WorldRequests& req, uint64_t n
             si.totalCooldownMs = s.TotalCooldownMs;
             si.maxUses = s.MaxUses;
             si.activeCooldowns = s.TotalActiveCooldowns;
-            si.skillDetailsAddr = s.SkillDetailsAddr;
             m_skills.push_back(std::move(si));
         }
     }
@@ -643,7 +634,6 @@ void WorldBuilder::BuildRequested(World& w, const WorldRequests& req, uint64_t n
             bi.totalTime = b.TotalTime;
             bi.charges = b.Charges;
             bi.flaskSlot = b.FlaskSlot;
-            bi.sourceId = b.SourceEntityId;
             out.push_back(std::move(bi));
         }
     };
@@ -668,10 +658,7 @@ void WorldBuilder::BuildRequested(World& w, const WorldRequests& req, uint64_t n
             fi.perUse = f.PerUseEffective > 0 ? f.PerUseEffective : f.PerUseBase;
             fi.usable = f.Usable;
             fi.active = f.Active;
-            fi.isLife = f.IsLife;
-            fi.isMana = f.IsMana;
             fi.name = f.Name;
-            fi.baseType = f.BaseType;
             m_flasks.push_back(std::move(fi));
         }
         for (const auto& c : sdk.Flasks.AllCharms()) {
@@ -684,7 +671,6 @@ void WorldBuilder::BuildRequested(World& w, const WorldRequests& req, uint64_t n
             fi.active = c.Active;
             fi.usable = c.ChargesCurrent >= c.PerUseBase;
             fi.name = c.Name;
-            fi.baseType = c.BaseType;
             m_flasks.push_back(std::move(fi));
         }
     }

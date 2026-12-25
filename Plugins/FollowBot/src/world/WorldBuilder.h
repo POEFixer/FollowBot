@@ -1,17 +1,21 @@
 // WorldBuilder.h - fills the per-tick World from the PluginSDK (design §5.1).
-// The ONLY place the core reads the game; worker thread only.
+// Worker thread only (Reset: also once the worker is joined).
 //
-// Cadences: gate / self / leader every tick (the leader's position live via
-// Components.ReadRender: far entities refresh only every 10th host tick);
-// monsters every tick (type-filtered snapshot); ground items every 150 ms when
-// requested, else 500 ms; interactables every 250 ms and at once after an area
-// change (AreaTransition, Renderable, NPC snapshots); the leader's route every
-// 100 ms; the item panels every 200 ms when requested, else 400 ms (a full
-// Inventory.Scan, read >= 80 ms later), the backpack every 500 ms / 1 s while the
-// inventory is closed (InventoryScan.h); the walkable grid when its Data() pointer changes
-// (polled every 250 ms; the host parses a new area's grid after the area
-// event); skills / own buffs every 250 ms and leader buffs every 500 ms, only
-// while requested.
+// Cadences:
+//   every tick   gate, self, players, monsters; the leader's position live via
+//                Components.ReadRender (the host refreshes far entities only
+//                every 10th of its ticks)
+//   100 ms       the leader's route
+//   150 / 500 ms ground items: requested / not
+//   200 ms       flasks, while requested
+//   250 ms       interactables, and at once after an area change or on request;
+//                skills and own buffs, while requested; the poll for a new
+//                walkable grid (the host parses it after the area event)
+//   200 / 400 ms the item panels, requested / not: a full Inventory.Scan, read
+//                >= 80 ms later (InventoryScan.h, also for the backpack)
+//   500 ms       leader buffs, while requested
+// Monsters, items, inventories and the requested reads only while somebody reads
+// them (BuildParams::details).
 #pragma once
 
 #include "HiddenMonsters.h"
@@ -35,13 +39,15 @@ struct WorldRequests;   // brain/Task.h
 
 struct BuildParams {
     LeaderParams leader;
-    float monsterRange = 150.f;   // cells
-    float itemRange = 120.f;
     // The bot runs (or a debug walk): only then, and only while it looks for a
     // stash in town / hideout, the host's wider entity scan and its stash-object
     // list are requested (host 365+, StashSearch.h).
     bool  botActive = false;
     bool  guildStash = false;     // the profile stashes into the guild stash
+    // Somebody reads them (the bot, a settings tab, the debug overlay): monsters, ground
+    // items, inventories and the requested reads. Without it only the gate, the players,
+    // the leader and the world objects are kept up to date.
+    bool  details = true;
 };
 
 class WorldBuilder {
@@ -49,12 +55,9 @@ public:
     explicit WorldBuilder(const PluginSDK::Context* sdk) : m_sdk(sdk) {}
 
     void Build(World& w, const WorldRequests& req, const BuildParams& p, uint64_t now);
-    void Reset();   // forget every cache (start, disable, game detached)
-
-    const LeaderTracker& Leader() const { return m_leader; }
-    uint64_t NavGeneration() const { return m_navGen; }
-    // How long the last grid build took (ms) and its size (Diagnostics).
-    double LastNavBuildMs() const { return m_navBuildMs; }
+    void Reset();   // forget every cache (the plugin is disabled)
+    // Another character's profile is in use from now on: what was seen of the other profile's leader is not his.
+    void ForgetLeader();
 
 private:
     void BuildInteractables(World& w, uint64_t now);
@@ -92,13 +95,15 @@ private:
 
     InventoryScans m_scans;
     InventoryState m_inv;
+    bool m_haveDetails = false;    // the last tick read them (BuildParams::details)
+    uint64_t m_detailsSinceMs = 0; // since when they are read (or not): no older backpack reading counts
 
     // Walkable grid.
     const uint8_t* m_gridPtr = nullptr;
+    std::shared_ptr<void> m_gridPin;   // the host's buffer behind it: freed, its address could be the next grid's
     int      m_gridW = 0, m_gridH = 0;
     uint64_t m_lastGridPollMs = 0;
     uint64_t m_navGen = 0;
-    double   m_navBuildMs = 0.0;
     std::shared_ptr<const NavGrid> m_nav;
     std::shared_ptr<const HeightField> m_height;
 
@@ -109,7 +114,6 @@ private:
     std::vector<BuffInfo>  m_selfBuffs; uint64_t m_selfBuffsMs = 0;
     std::vector<BuffInfo>  m_leaderBuffs; uint64_t m_leaderBuffsMs = 0;
     std::vector<FlaskInfo> m_flasks;   uint64_t m_flasksMs = 0;
-    uint64_t m_tick = 0;
 };
 
 }  // namespace fb

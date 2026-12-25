@@ -16,7 +16,7 @@ namespace fb::json {
 
 using Json = nlohmann::json;
 
-// Parses without throwing; a parse error returns a discarded/null value.
+// Parses without throwing; null on a parse error.
 inline Json Parse(const std::string& text) {
     Json j = Json::parse(text, nullptr, false);
     if (j.is_discarded()) return Json();
@@ -84,8 +84,8 @@ void ReadEnum(const Json& obj, const char* key, E& field, int count) {
     if (v >= 0 && v < count) field = static_cast<E>(v);
 }
 
-// A list of strings: non-strings and empty entries are skipped, each entry is
-// capped at `maxLen` bytes and the list at `maxCount` entries.
+// A list of strings: non-strings, empty entries and entries longer than `maxLen`
+// bytes are skipped; the list ends at `maxCount` entries.
 inline void ReadStringList(const Json& obj, const char* key, std::vector<std::string>& out, size_t maxCount = 512,
                            size_t maxLen = 256) {
     if (!obj.is_object()) return;

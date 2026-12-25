@@ -1,62 +1,42 @@
-// StashTask.h - empty the backpack into the own or the guild stash
-// (design §5.11). Exclusive task, started by the Brain at step 5.
+// Empties the backpack into the own or the guild stash. An exclusive task; its decisions are in StashLogic.h,
+// StashPlanner and PortalTrip.
 //
-// Contract (this interface is final):
-//  - WantsToStart: stash enabled and one of
-//      Manual        mem.manualStashRequested (hotkey) - consumed by Start;
-//      Opportunistic in town / hideout, a stash of the target domain known
-//                    (w.interactables Stash / GuildStash, host stash objects
-//                    when available), used cells >= stashWhenUsedCells or
-//                    mem.inventoryFull, the leader idle for leaderIdleMs (or absent);
-//      LeaveMap      leaveMapTrip on, in a map, used cells >= tripWhenUsedCells
-//                    or mem.inventoryFull, no hostile within tripNoEnemyRadius,
-//                    portalKey bound (runs a PortalTrip around the stash run).
-//  - Tick: walk to a ring approachRingCells around the stash object,
-//    WorldClick, wait <= openTimeoutMs for the panel (own: a non-player
-//    storage grid; guild: inventory 10002), openRetries tries; tab routing
-//    (host stash tabs when available, else the open tab with one warning);
-//    deposit per StashPlanner with Ctrl held per group, click delays
-//    ownClickDelayMs / guildClickDelayMs, an item counts as moved only when it
-//    vanished from a fresh backpack listing (confirmWindowMs, maxConfirmWindows,
-//    tabFullSkips); the cursor item (inventory 13) proven empty before the first
-//    and after the last click by a scan of its own;
-//    close with Esc (Esc again if the game menu opened; verify, 3 tries).
-//    Sets act.SetUiTaskActive(true) while the panel is open (no chat input) and
-//    req.inventoryFast throughout; the Gates treat the panel as the bot's own.
-//  - AllowsCasts: Flask only while walking, none while the panel is open.
-//
-// Details (implementation):
-//  - A refused manual request (not in town / hideout and no portal key) is
-//    consumed with a log line. Automatic triggers also need something to stash
-//    (the plan is not empty), something new since the last run (LastRun), and no
-//    failure cooldown (failCooldownMs; three failures in one area stop automatic
-//    runs there until the area changes, or Start).
-//  - A run that left items behind (a tab looked full, a routed tab unusable)
-//    pauses the automatic triggers (mem.stashBlocked) until a manual run moves
-//    items with nothing left behind, the backpack shrinks below its size after
-//    that run, or Start.
-//  - Manual in a map with a portal key set runs the portal trip too.
-//  - An unfinished leave-map trip (the task was interrupted in town / hideout)
-//    resumes: stash, then back through the portal; a trip whose map we are
-//    back in is forgotten, and so is one when we are in another map or the
-//    leader is with us in the town / hideout (JudgeTrip).
-//  - A trip never leaves the leader: when he is in the town / hideout before the
-//    portal back is clicked, the run ends there.
-//  - Opportunistic runs yield (before the panel opens) when the leader leaves
+// When it starts (DecideStashTrigger):
+//  - Manual: mem.manualStashRequested (hotkey, button). Consumed by Start, by the end of a run (a press while
+//    it was on; not when it gave way), and with a log line when refused (not in town / hideout and no portal
+//    key). In a map with a portal key it runs the portal trip.
+//  - Opportunistic: in town / hideout, the target stash known, stashWhenUsedCells or mem.inventoryFull, the
+//    leader idle for leaderIdleMs or absent. Gives way, before the stash is clicked, when the leader leaves
 //    through something the bot follows.
-//  - An item on the cursor before or after the deposit stops the bot with the
-//    reason and leaves the panel open (a click could drop the item). A cursor that
-//    cannot be read ends the run before the deposit, and is a warning after it.
-//  - After a hold in the middle of the deposit you may hold an item or have moved
-//    some: the cursor is checked and the plan made again before the next click.
-//  - Rarities are read once per item and kept for the triggers only: the game reuses
-//    the address of an item that left, so every plan to deposit reads them again.
-//  - Failures close the panel first, and during a trip go back through the
-//    portal before reporting; a failed way back waits "stranded" (re-trying
-//    the portal every 5 s, 3 times) until the area changes or the leader is here.
-//  - KeepThroughHold: loading, panel check, user activity, override, game menu,
-//    another window in front, the POEFixer menu (the run resumes and
-//    re-validates; input is released meanwhile); NotInGame only during a trip.
+//  - LeaveMap: leaveMapTrip on, in a map, tripWhenUsedCells or mem.inventoryFull, no hostile within
+//    tripNoEnemyRadius, portalKey bound: a PortalTrip around the run.
+//  - Automatic runs also need something to stash, something new since the last run (LastRun) and no cooldown:
+//    failCooldownMs after a failure; after three in one area none starts there until the area changes, a run
+//    succeeds, or Start.
+//  - A run that left items behind (a tab looked full, a routed tab unusable) pauses the automatic ones
+//    (mem.stashBlocked) until a manual run moves items with nothing left behind, the backpack shrinks below its
+//    size after that run, or Start.
+//
+// Tabs: "the open tab" is the one selected when the stash opened. Tabs the stash does not have are found out
+// before the first switch, and items for the open tab that come up after one go back to it first.
+//
+// The cursor (inventory 13) is proven empty by a scan of its own before the first and after the last click. An
+// item on it stops the bot and leaves the panel open: a click could drop the item. A cursor that cannot be
+// read ends the run before the deposit, and is a warning after it.
+//
+// Holds (KeepThroughHold): input is released, the run resumes and checks again. In the middle of the deposit
+// you may have taken an item or moved some: the cursor is checked and the plan made again. The panel on screen
+// may be yours: no click and no Esc until a new listing shows the stash the bot opened, or nothing
+// (JudgeHeldPanel). With another window there the run ends, leaves it as it is, and the panel is no longer the
+// bot's. No Ctrl+click ever goes out while the stash is not on screen.
+//
+// Trips: one interrupted in the town / hideout resumes (stash, then back through the portal) unless JudgeTrip
+// says it is over. A trip never leaves the leader: when he is in the town / hideout before the portal back is
+// clicked, the run ends there. A failure closes the panel and goes back through the portal before it is
+// reported; a failed way back waits stranded (3 more tries, 5 s apart) until the area changes or the leader is
+// here.
+//
+// act.SetUiTaskActive (no chat input) is on from the first click on the stash until the panel is closed.
 #pragma once
 
 #include "../brain/Task.h"
@@ -86,10 +66,7 @@ public:
     // that automatic runs begin anew.
     void Reset() { *this = StashTask{}; }
 
-    Trigger PendingTrigger() const { return m_pending; }
-    Trigger ActiveTrigger() const { return m_active; }
-    // True while the stash panel is (or is being) opened by this task: the
-    // Gates do not count it as a foreign panel.
+    // The stash panel is, or is being, opened by this task: the Gates do not count it as a foreign panel.
     bool OwnsPanel() const { return m_ownsPanel; }
     const LocText& FailReason() const { return m_fail; }
     static const char* TriggerName(Trigger t);   // the trigger's key (lang/en.json)
@@ -112,6 +89,7 @@ private:
         Stranded      // the way back failed: waiting in town / hideout
     };
 
+    TaskStatus Step(BotContext& ctx);
     void SetPhase(BotContext& ctx, Phase p);
     TaskStatus TickLocate(BotContext& ctx);
     TaskStatus TickApproach(BotContext& ctx);
@@ -140,10 +118,24 @@ private:
     void StartStashClick(BotContext& ctx, const Interactable& stash);
     void BeginGroup(BotContext& ctx);
     void EndGroup(BotContext& ctx, bool tabFull);
+    // The group's tab cannot be used: its items go into the open tab, or stay.
     void FallbackToOpenTab(BotContext& ctx, const LocText& why);
+    void LeaveGroup(BotContext& ctx, const LocText& why);
+    void WarnItemsStay(BotContext& ctx, const LocText& why, int items);
+    // Before the first tab click: which tabs of the plan the stash has.
+    void ResolveTabs(BotContext& ctx);
     bool ReadTabs(BotContext& ctx);
     bool PanelOpen(const World& w) const;
     bool PanelGone(const World& w) const;
+    // The stash of this run is on screen (StashPanelThere). Judged once per listing; the host is
+    // asked for its tab list only when the listing shows no storage grid.
+    bool StashThere(BotContext& ctx);
+    HeldPanel JudgeHeld(BotContext& ctx);        // after a hold (m_heldMs)
+    // Another window is where the stash was: the run ends without an Esc, and with an item of
+    // yours on the cursor the bot stops.
+    TaskStatus GiveUpPanel(BotContext& ctx);
+    // The backpack's grid or the stash is not on screen since `sinceMs`: wait a while, then fail.
+    TaskStatus WaitForGrid(BotContext& ctx, uint64_t sinceMs);
     void ReleaseCtrl(BotContext& ctx);
     void Warn(BotContext& ctx, const LocText& text);
     int  RarityOf(BotContext& ctx, const BagItem& it);
@@ -160,7 +152,6 @@ private:
     DepositPlan m_plan;
     LocText     m_fail;
 
-    // --- additions -----------------------------------------------------------
     Phase       m_phase = Phase::Idle;
     bool        m_pendingTrip = false;    // the pending decision runs a portal trip
     bool        m_tripRun = false;        // this run goes through a portal
@@ -168,10 +159,15 @@ private:
     uint64_t    m_runStartMs = 0;
     uint64_t    m_phaseMs = 0;
     uint64_t    m_lastTickMs = 0;
+    uint64_t    m_tickEndMs = 0;          // when the last tick returned: a gap from here is a hold, no slow click
     int         m_attempt = 0;            // stash clicks (open attempts) this run
     uint32_t    m_stashId = 0;
     uint64_t    m_clickMs = 0;            // the last stash click
     uint64_t    m_openMs = 0;             // the panel was seen open (listing scan time)
+    uint64_t    m_heldMs = 0;             // a hold ended here and the panel on screen is not judged yet (0 = none)
+    bool        m_panelLost = false;      // it is another window: no Esc
+    uint64_t    m_thereStamp = 0;         // the panel listing m_there was judged on
+    bool        m_there = false;
     uint64_t    m_escMs = 0;
     int         m_escTries = 0;
     LocText     m_pendingFail;            // reported after closing / going back
@@ -183,6 +179,7 @@ private:
     bool        m_groupActive = false;
     uint64_t    m_lastItemsStamp = 0;     // the backpack reading the deposit judged last
     uint64_t    m_lastListingSeenMs = 0;      // when the deposit last got a new one
+    uint64_t    m_gridSeenMs = 0;         // when the deposit last had the stash and a backpack grid to click on
     std::vector<uintptr_t> m_present;     // scratch
     uint64_t    m_ctrlMs = 0;
     uint64_t    m_lastDepositClickMs = 0;
@@ -204,6 +201,9 @@ private:
     int         m_tabIndex = -1;
     int         m_openIdBefore = 0;
     uint64_t    m_tabClickMs = 0;
+    TabInfo     m_openTab;                // selected when the stash opened (active == 1), while the host can tell
+    bool        m_tabClicked = false;     // the bot has clicked a tab this run: the selected one is its own
+    bool        m_toOpenTab = false;      // this group goes into the open tab
     LocText     m_groupTabLabel;          // what the detail line calls the group's tab
     std::vector<LocText> m_warned;        // warnings already given this run
     // Stranded.

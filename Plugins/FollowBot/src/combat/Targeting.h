@@ -1,19 +1,10 @@
 // Targeting.h - which hostile a skill rule aims at (design §5.10). Pure.
 //
-// Contract (phase 2 implements Targeting.cpp; this interface is final):
-// candidates = World::monsters (already hostile + alive) that are targetable,
-// not blacklisted by metadata path substring, within maxDistance of us, of at
-// least minRarity, inside the leash around the leader when restrictToLeash,
-// with line of sight when requireLos (the `los` callback, walkable grid).
-// Modes: NearestEnemy, StrongestEnemy (rarity, then HP), LowestHpEnemy,
-// DensestCluster (the candidate with most hostiles within clusterRadius).
-// Leader / Self / CursorUnchanged are not monster modes (found = false).
-//
-// Additions (non-breaking): `eligible` lets the caller drop monsters it already
-// judged unusable (off screen, untargetable per the game); TargetPick counts
-// why candidates were dropped (the rule's "why not firing" line). Line of sight
-// is only asked for a candidate that would beat the current best, so a mode
-// costs at most one LOS test per improvement, not one per monster.
+// Candidates are the monsters of World::monsters (already hostile and alive) that
+// pass every filter of TargetQuery. Leader / Self / CursorUnchanged are not monster
+// modes (found = false). Line of sight (`los`, the walkable grid) is only asked for a
+// candidate that would beat the current best, so a mode costs at most one LOS test
+// per improvement, not one per monster.
 #pragma once
 
 #include "../world/World.h"
@@ -36,7 +27,7 @@ struct TargetQuery {
     int   minRarity = 0;
     float clusterRadius = 12.f;
     bool  requireLos = true;
-    bool  restrictToLeash = false;
+    bool  restrictToLeash = false;   // only within leashRadius of the leader (while he is visible)
     float leashRadius = 60.f;
     const std::vector<std::string>* blacklist = nullptr;
     // Optional per-monster masks (same size as the monster list), 0 = skip:
@@ -74,7 +65,7 @@ TargetPick SelectTarget(const std::vector<Monster>& monsters, const TargetQuery&
 int CountMonstersNear(const std::vector<Monster>& monsters, const Vec2& center, float radius);
 
 // Same, counting only monsters of at least `minRarity` and (with a mask) whose
-// mask entry is non-zero.
+// mask entry is non-zero. A mask of another size than the list is ignored.
 int CountMonstersNear(const std::vector<Monster>& monsters, const Vec2& center, float radius, int minRarity,
                       const std::vector<uint8_t>* mask);
 

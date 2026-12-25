@@ -9,8 +9,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace fb {
+
+namespace {
+constexpr uint32_t kClaimMs = 1500;        // one claim of the shared cursor (the channel caps it at 2 s) ...
+constexpr uint64_t kClaimRenewMs = 500;    // ... renewed this often while a world click is under way
+}  // namespace
 
 const char* ActResultName(ActResult r) {
     switch (r) {
@@ -62,24 +68,33 @@ ActResult Actuator::KeyDown(int vk) {
     if (vk <= 0 || vk > 0xFE) return ActResult::Refused;
     if (!CanAct()) return Abort(Key("input_key_down"));
     if (IsHeld(vk)) return ActResult::Ok;
-    POINT p = ToPoint(m_cursor);
-    if (!win::VkEvent(vk, true, m_game, win::IsMouseVk(vk) && m_haveCursor ? &p : nullptr)) return ActResult::Refused;
-    Track(vk, true);
-    m_lastEventMs = NowMs();
-    ++m_events;
+    const POINT p = ToPoint(m_cursor);
+    if (!Press(vk, win::IsMouseVk(vk) && m_haveCursor ? &p : nullptr)) return ActResult::Refused;
     return ActResult::Ok;
 }
 
 void Actuator::KeyUp(int vk) {
-    if (!IsHeld(vk)) return;
-    win::VkEvent(vk, false, m_game, nullptr);
+    if (IsHeld(vk)) Release(vk);
+}
+
+bool Actuator::Press(int vk, const POINT* at) {
+    // Its last release never went out: the game would take the new press for the old one.
+    if (std::find(m_unreleased.begin(), m_unreleased.end(), vk) != m_unreleased.end()) Release(vk);
+    if (!win::VkEvent(vk, true, m_game, at)) return false;
+    Track(vk, true);
+    return true;
+}
+
+void Actuator::Release(int vk, const POINT* at) {
     Track(vk, false);
+    std::erase(m_unreleased, vk);
+    if (!win::VkEvent(vk, false, m_game, at)) m_unreleased.push_back(vk);
 }
 
 void Actuator::ReleaseAll() {
-    const std::vector<int> held = m_held;
-    for (auto it = held.rbegin(); it != held.rend(); ++it) win::VkEvent(*it, false, m_game, nullptr);
-    m_held.clear();
+    std::vector<int> down = std::exchange(m_unreleased, {});
+    down.insert(down.end(), m_held.begin(), m_held.end());
+    for (auto it = down.rbegin(); it != down.rend(); ++it) Release(*it);
     m_busy.MarkIdle();
 }
 
@@ -114,26 +129,35 @@ ActResult Actuator::MoveCursorHuman(const Vec2& client) {
                                           static_cast<int>(std::lround(client.y)));
     const human::Config hc = human::MakeConfig(m_cfg.humanSpeed, m_cfg.humanCurvature, m_cfg.humanTremor);
     const auto traj = human::Generate(from.x, from.y, to.x, to.y, hc, m_rng.Engine()());
-    MarkCursorBusy(1500);
-    if (!human::Replay(traj, [this] { return !CanAct(); })) return Abort(Key("input_cursor_move"));
+    const auto stop = [this] {
+        KeepClaim();
+        return !CanAct();
+    };
+    if (!human::Replay(traj, stop)) return Abort(Key("input_cursor_move"));
     m_cursor = client;
     m_haveCursor = true;
     return ActResult::Ok;
 }
 
+void Actuator::KeepClaim() {
+    if (!m_claiming) return;
+    const uint64_t now = NowMs();
+    if (now - m_claimedMs < kClaimRenewMs) return;
+    m_claimedMs = now;
+    MarkCursorBusy(kClaimMs);
+}
+
 bool Actuator::GateReady() const { return m_gate.Ready(NowMs()); }
 
 void Actuator::MarkGate() {
-    const uint64_t now = NowMs();
-    m_gate.Mark(now, m_rng.UniformInt(0, m_gate.JitterMs()));
-    m_lastEventMs = now;
-    ++m_events;
+    m_gate.Mark(NowMs(), m_rng.UniformInt(0, m_gate.JitterMs()));
 }
 
 bool Actuator::SleepCancellable(int ms) {
     if (ms <= 0) return CanAct();
     const uint64_t end = NowMs() + static_cast<uint64_t>(ms);
     for (;;) {
+        KeepClaim();
         if (!CanAct()) return false;
         const uint64_t now = NowMs();
         if (now >= end) return true;
@@ -145,6 +169,7 @@ bool Actuator::SleepCancellable(int ms) {
 ActResult Actuator::WaitGate(int maxWaitMs) {
     const uint64_t start = NowMs();
     for (;;) {
+        KeepClaim();
         if (!CanAct()) return Abort(Key("input_gate_wait"));
         const uint64_t now = NowMs();
         if (m_gate.Ready(now)) return ActResult::Ok;
@@ -175,7 +200,16 @@ ActResult Actuator::WorldClick(const Vec2& client, int dwellMs, int holdMs, int 
     if (!win::IsMouseVk(vk)) return ActResult::Refused;
     if (!CanAct()) return Abort(Key("input_world_click"));
     const Vec2 target = client + ClickJitter();
-    MarkCursorBusy(static_cast<uint32_t>(dwellMs + holdMs + 800));
+    // The cursor is ours until the click is out.
+    struct Claim {
+        Actuator& a;
+        explicit Claim(Actuator& act) : a(act) {
+            a.m_claiming = true;
+            a.m_claimedMs = 0;
+            a.KeepClaim();
+        }
+        ~Claim() { a.m_claiming = false; }
+    } claim(*this);
     ActResult r = m_cfg.humanMouse ? MoveCursorHuman(target) : MoveCursor(target);
     if (r != ActResult::Ok) return r;
     if (!SleepCancellable(dwellMs)) return Abort(Key("input_hover_dwell"));
@@ -195,12 +229,11 @@ ActResult Actuator::WorldClick(const Vec2& client, int dwellMs, int holdMs, int 
     r = WaitGate(400);
     if (r != ActResult::Ok) return r;
     const POINT p = ToPoint(at);
-    if (!win::MouseButton(vk, true, m_game, &p)) return ActResult::Refused;
-    Track(vk, true);
+    if (!Press(vk, &p)) return ActResult::Refused;
     const bool held = SleepCancellable(holdMs);
-    win::MouseButton(vk, false, m_game, &p);
-    Track(vk, false);
+    Release(vk, &p);
     MarkGate();
+    MarkCursorBusy(300);
     m_cursor = at;
     m_haveCursor = true;
     return held ? ActResult::Ok : Abort(Key("input_click_hold"));
@@ -212,16 +245,12 @@ ActResult Actuator::TapKey(int vk, int holdMs) {
     if (g != ActResult::Ok) return g;
     const POINT p = ToPoint(m_cursor);
     const POINT* at = (win::IsMouseVk(vk) && m_haveCursor) ? &p : nullptr;
-    if (!win::VkEvent(vk, true, m_game, at)) return ActResult::Refused;
-    Track(vk, true);
+    if (!Press(vk, at)) return ActResult::Refused;
     const bool ok = SleepCancellable(holdMs);
-    win::VkEvent(vk, false, m_game, at);
-    Track(vk, false);
+    Release(vk, at);
     MarkGate();
     return ok ? ActResult::Ok : Abort(Key("input_key_tap"));
 }
-
-ActResult Actuator::HoldKeyFor(int vk, int ms) { return TapKey(vk, ms); }
 
 ActResult Actuator::PressAt(int vk, const Vec2& client, int holdMs) {
     const ActResult m = MoveCursor(client);
@@ -235,12 +264,18 @@ ActResult Actuator::TypeChatCommand(const std::string& utf8) {
     const ActResult g = WaitGate(600);
     if (g != ActResult::Ok) return g;
     if (!CanAct()) return Abort(Key("input_chat"));
+    // From the first Enter on the line is finished whatever the user does: a chat line left open would take his
+    // keys, and the command with his next Enter. Only another window in front ends it (the keys would go there).
+    auto wait = [this](DWORD ms) {
+        ::Sleep(ms);
+        return win::IsForeground(m_game);
+    };
     win::ReleaseHeldModifiers();
     win::KeyEvent(VK_RETURN, true);
     win::KeyEvent(VK_RETURN, false);
-    if (!SleepCancellable(80)) return Abort(Key("input_chat"));
+    if (!wait(80)) return Abort(Key("input_chat"));
     win::SendUnicodeText(Utf8ToWide(utf8));
-    if (!SleepCancellable(50)) return Abort(Key("input_chat"));
+    if (!wait(50)) return Abort(Key("input_chat"));
     win::KeyEvent(VK_RETURN, true);
     win::KeyEvent(VK_RETURN, false);
     MarkGate();

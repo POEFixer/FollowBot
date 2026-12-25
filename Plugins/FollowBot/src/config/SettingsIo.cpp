@@ -8,16 +8,15 @@ namespace fb {
 using json::Json;
 using json::Read;
 
-// ---------------------------------------------------------------------------
-// Clamping
-// ---------------------------------------------------------------------------
-
 namespace {
 int ClampKey(int vk) { return std::clamp(vk, 0, 254); }
 int ClampHotkey(int vk, int fallback) {
     vk = ClampKey(vk);
     return IsAllowedHotkey(vk) ? vk : fallback;
 }
+// A character's name has at most 23 characters, of up to 4 bytes; the rest is room for what was pasted with it.
+constexpr size_t kCharacterNameBytes = 96;
+constexpr size_t kProfileNameBytes = 48;
 }  // namespace
 
 void Clamp(HotkeySettings& s) {
@@ -48,7 +47,7 @@ void Clamp(GlobalSettings& s) {
 }
 
 void Clamp(FollowSettings& s) {
-    if (s.leaderName.size() > 64) s.leaderName.resize(64);
+    TruncateUtf8(s.leaderName, kCharacterNameBytes);
     s.moveKey = ClampKey(s.moveKey);
     s.sprintKey = ClampKey(s.sprintKey);
     s.dodgeKey = ClampKey(s.dodgeKey);
@@ -59,7 +58,6 @@ void Clamp(FollowSettings& s) {
     s.formationSlot = std::clamp(s.formationSlot, 0, 5);
     s.formationSpacing = std::clamp(s.formationSpacing, 2.f, 30.f);
     s.reacquireMs = std::clamp(s.reacquireMs, 1000, 60000);
-    s.lostHoldMs = std::clamp(s.lostHoldMs, 0, 10000);
     s.lookaheadCells = std::clamp(s.lookaheadCells, 4.f, 40.f);
     s.cursorDistancePx = std::clamp(s.cursorDistancePx, 60, 600);
     s.reaimMs = std::clamp(s.reaimMs, 16, 500);
@@ -88,8 +86,8 @@ void Clamp(FollowSettings& s) {
 
 void Clamp(Profile& p) {
     if (p.name.empty()) p.name = "Default";
-    if (p.name.size() > 48) p.name.resize(48);
-    if (p.character.size() > 64) p.character.resize(64);
+    TruncateUtf8(p.name, kProfileNameBytes);
+    TruncateUtf8(p.character, kCharacterNameBytes);
     Clamp(p.follow);
     Clamp(p.travel);
     Clamp(p.loot);
@@ -105,10 +103,6 @@ void Clamp(Settings& s) {
     for (auto& p : s.profiles) Clamp(p);
     EnsureProfiles(s);
 }
-
-// ---------------------------------------------------------------------------
-// JSON
-// ---------------------------------------------------------------------------
 
 void ToJson(Json& j, const GlobalSettings& s) {
     j = Json::object();
@@ -212,7 +206,6 @@ void ToJson(Json& j, const FollowSettings& s) {
     j["formation_spacing"] = s.formationSpacing;
     j["follow_in_town_hideout"] = s.followInTownHideout;
     j["reacquire_ms"] = s.reacquireMs;
-    j["lost_hold_ms"] = s.lostHoldMs;
     j["lookahead_cells"] = s.lookaheadCells;
     j["cursor_distance_px"] = s.cursorDistancePx;
     j["reaim_ms"] = s.reaimMs;
@@ -258,7 +251,6 @@ void FromJson(const Json& j, FollowSettings& s) {
     Read(j, "formation_spacing", s.formationSpacing);
     Read(j, "follow_in_town_hideout", s.followInTownHideout);
     Read(j, "reacquire_ms", s.reacquireMs);
-    Read(j, "lost_hold_ms", s.lostHoldMs);
     Read(j, "lookahead_cells", s.lookaheadCells);
     Read(j, "cursor_distance_px", s.cursorDistancePx);
     Read(j, "reaim_ms", s.reaimMs);

@@ -1,8 +1,8 @@
 // InventoryModel.h - backpack occupancy, free-space search and item-panel
 // detection over a plain inventory listing (design §5.1). Pure: no SDK.
 //
-// The WorldBuilder converts the host's inventories (Inventory.GetAll /
-// ReadSnapshot) into InvListingEntry values; everything here is plain math.
+// The WorldBuilder converts the host's listing (Inventory.GetAll) into InvListingEntry
+// values; the backpack's items come from a reading of their own (InventoryScan.h).
 #pragma once
 
 #include "World.h"
@@ -24,7 +24,7 @@ struct InvListingEntry {
     std::string name;            // host inventory name ("MainInventory1", "GuildStash1", ...)
     int         cols = 0, rows = 0;
     GridInfo    grid;            // grid.valid = on screen
-    std::vector<BagItem> items;
+    std::vector<BagItem> items;  // blank in the WorldBuilder's listing: only their number counts
 };
 
 // The game's own inventory panel. The backpack grid is inside it, and the stash,

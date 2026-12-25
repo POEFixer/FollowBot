@@ -19,9 +19,4 @@ inline uint64_t ElapsedMs(uint64_t now, uint64_t then) {
     return (then == 0 || now < then) ? 0 : now - then;
 }
 
-// True when `then` is set and at least `ms` have passed since it.
-inline bool Passed(uint64_t now, uint64_t then, uint64_t ms) {
-    return then != 0 && now >= then && now - then >= ms;
-}
-
 }  // namespace fb

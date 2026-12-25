@@ -1,4 +1,3 @@
-// PortalTrip.cpp - see PortalTrip.h. Pure: no SDK.
 #include "PortalTrip.h"
 
 #include "../common/BotLog.h"
@@ -7,7 +6,6 @@
 #include "../travel/TravelLogic.h"
 
 #include <algorithm>
-#include <cstdio>
 
 namespace fb {
 
@@ -16,7 +14,7 @@ namespace {
 constexpr int      kMaxPresses = 2;            // the portal key, when no portal shows up
 constexpr float    kReturnRadius = 40.f;       // cells around the arrival point
 constexpr float    kReturnRadiusResume = 80.f; // cells around us (no arrival point)
-constexpr uint64_t kArrivalSettleMs = 2000;    // wait this long for a valid own position after arriving
+constexpr uint64_t kArrivalSettleMs = 2000;    // after arriving: for the area's id and our character to be read
 constexpr int      kPressRetryMs = 3000;       // keep retrying a refused key press this long
 constexpr int      kApproachTimeoutMs = 15000;
 
@@ -118,6 +116,12 @@ void PortalTrip::Abort(BotContext& ctx) {
     if (m_phase != Phase::Done && m_phase != Phase::Failed) m_phase = Phase::Idle;
 }
 
+void PortalTrip::ShiftTimers(uint64_t gap) {
+    m_phaseMs += gap;
+    if (m_clickMs) m_clickMs += gap;
+    if (m_arrivedMs) m_arrivedMs += gap;
+}
+
 void PortalTrip::BeginLeave(BotContext& ctx) {
     const World& w = ctx.w;
     m_fail.clear();
@@ -130,14 +134,13 @@ void PortalTrip::BeginLeave(BotContext& ctx) {
     m_presses = 0;
     m_clicks = 0;
     m_clickMs = 0;
+    m_arrivedMs = 0;
     m_haveArrival = false;
     m_failStatus = TripStatus::Failed;
     BotMemory::StashTrip& t = ctx.mem.trip;
     t.active = true;
     t.originArea = w.gate.areaCounter;
     t.originAreaId = w.gate.areaId;
-    t.originGrid = w.self.grid;
-    t.startedMs = ctx.now;
     if (w.gate.areaId.empty()) ctx.log.Add(LogCat::Stash, Tr("log_trip_leaving_map"));
     else ctx.log.Add(LogCat::Stash, TrF("log_trip_leaving", {{"area", w.gate.areaId}}));
 }
@@ -153,6 +156,7 @@ void PortalTrip::BeginReturn(BotContext& ctx) {
     m_portalId = 0;
     m_clicks = 0;
     m_clickMs = 0;
+    m_arrivedMs = 0;
     m_failStatus = TripStatus::Stranded;
     if (m_haveArrival && m_arrivalArea != w.gate.areaCounter) m_haveArrival = false;   // from another visit
     if (!m_haveArrival) ctx.log.Add(LogCat::Stash, Tr("log_trip_returning_nearest"));
@@ -171,10 +175,26 @@ void PortalTrip::StartClick(BotContext& ctx, const Interactable& portal) {
                                     {"type", Num("%d", portal.portalType)}}));
 }
 
+bool PortalTrip::AreaUnread(const BotContext& ctx) const {
+    const std::string& id = ctx.w.gate.areaId;
+    return ctx.now - m_arrivedMs < kArrivalSettleMs && (id.empty() || id == ctx.mem.trip.originAreaId);
+}
+
 TripStatus PortalTrip::TickLeave(BotContext& ctx) {
     const World& w = ctx.w;
     const StashSettings& s = ctx.p.stash;
     ctx.req.interactablesNow = true;
+    if ((m_phase == Phase::Press || m_phase == Phase::WaitPortal) && w.gate.areaCounter != m_startArea) {
+        // You walked on while the run was held: leave from here, or stash right here.
+        if (w.gate.isTown || w.gate.isHideout) {
+            ctx.mem.trip = BotMemory::StashTrip{};
+            m_phase = Phase::Done;
+            return TripStatus::Arrived;
+        }
+        if (m_arrivedMs == 0) m_arrivedMs = ctx.now;
+        if (AreaUnread(ctx)) return TripStatus::Running;   // it may be a town: no portal key yet
+        BeginLeave(ctx);
+    }
     const bool enemies = s.tripNoEnemyRadius > 0.f && w.CountMonstersNear(w.self.grid, s.tripNoEnemyRadius) > 0;
     switch (m_phase) {
         case Phase::Press: {
@@ -243,6 +263,11 @@ TripStatus PortalTrip::TickReturn(BotContext& ctx) {
     const World& w = ctx.w;
     switch (m_phase) {
         case Phase::FindReturn: {
+            if (w.gate.areaCounter != m_startArea) {
+                // You took a portal while the run was held: there is no way back to look for here.
+                m_phase = Phase::WaitArea;
+                return TickClickAndArea(ctx);
+            }
             ctx.req.interactablesNow = true;
             const Vec2 from = m_haveArrival ? m_arrival : w.self.grid;
             const float radius = m_haveArrival ? kReturnRadius : kReturnRadiusResume;
@@ -251,8 +276,10 @@ TripStatus PortalTrip::TickReturn(BotContext& ctx) {
                 return TripStatus::Running;
             }
             const int waitMs = (std::max)(ctx.p.stash.portalWaitMs, 3000);
-            if (ctx.now - m_phaseMs >= static_cast<uint64_t>(waitMs))
+            if (ctx.now - m_phaseMs >= static_cast<uint64_t>(waitMs)) {
+                m_haveArrival = false;   // nothing there: the next try looks around us, and farther
                 return Fail(ctx, Tr("trip_fail_no_way_back"), TripStatus::Stranded);
+            }
             return TripStatus::Running;
         }
         case Phase::Click:
@@ -284,7 +311,7 @@ TripStatus PortalTrip::TickClickAndArea(BotContext& ctx) {
         m_click.UpdateTarget(TargetOf(*p));
         const WorldClickStatus st = m_click.Tick(ctx);
         if (st == WorldClickStatus::Running) return TripStatus::Running;
-        ++m_clicks;
+        if (!m_click.CutOff()) ++m_clicks;
         if (st == WorldClickStatus::Failed) {
             if (m_clicks >= t.maxAttempts) {
                 if (!m_returning) ctx.mem.trip = BotMemory::StashTrip{};
@@ -303,15 +330,20 @@ TripStatus PortalTrip::TickClickAndArea(BotContext& ctx) {
     // counter is checked before any timeout when ticks resume).
     if (w.gate.areaCounter != m_startArea) {
         if (!m_returning) {
+            // From the first tick here, not from the click: no tick ran on the loading screen.
+            if (m_arrivedMs == 0) m_arrivedMs = ctx.now;
             if (!w.gate.isTown && !w.gate.isHideout) {
+                if (AreaUnread(ctx)) return TripStatus::Running;
                 ctx.mem.trip = BotMemory::StashTrip{};
                 return Fail(ctx, w.gate.areaId.empty() ? Tr("trip_fail_wrong_area_unknown")
                                                        : TrF("trip_fail_wrong_area", {{"area", w.gate.areaId}}),
                             TripStatus::Failed);
             }
-            if (!w.self.valid && ctx.now - m_clickMs < kArrivalSettleMs) return TripStatus::Running;
+            // self.valid can come from the vitals alone, with the position still unread.
+            const bool placed = w.self.id != 0 && !(w.self.grid == Vec2{});
+            if (!placed && ctx.now - m_arrivedMs < kArrivalSettleMs) return TripStatus::Running;
             m_arrival = w.self.grid;
-            m_haveArrival = w.self.valid;
+            m_haveArrival = placed;
             m_arrivalArea = w.gate.areaCounter;
             m_phase = Phase::Done;
             ctx.log.Add(LogCat::Stash, TrF("log_trip_arrived", {{"area", w.gate.areaId}}));

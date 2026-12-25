@@ -1,7 +1,5 @@
-// StashLogic.h - the stash run's pure decisions (design §5.11): when to start,
-// which stash object, which tab action, and the per-item deposit confirmation.
-// Pure: no SDK, header-only; StashTask (the adapter) feeds it what it read and
-// sends the input it decides. Unit-tested in tests/test_stash.cpp.
+// The stash run's pure decisions: when to start, which stash object, which tab, and the per-item deposit
+// confirmation. StashTask (the adapter) feeds it what it read and sends the input it decides.
 #pragma once
 
 #include "../common/Geometry.h"
@@ -18,10 +16,7 @@
 
 namespace fb {
 
-// ---------------------------------------------------------------------------
-// Trigger (same values as StashTask::Trigger)
-// ---------------------------------------------------------------------------
-
+// Same values as StashTask::Trigger (static_assert in StashTask.cpp).
 enum class StashTrigger : uint8_t { None = 0, Manual, Opportunistic, LeaveMap };
 
 struct TriggerInputs {
@@ -169,10 +164,6 @@ private:
     int         m_count = 0;
 };
 
-// ---------------------------------------------------------------------------
-// The stash object
-// ---------------------------------------------------------------------------
-
 // The stash object of the domain to use: the unskinned object (rank 2) before a
 // skin / affinity / pet stash (rank 1), each nearest first; nullptr when none.
 inline const Interactable* PickStashObject(const std::vector<Interactable>& list, bool guild, const Vec2& self) {
@@ -193,10 +184,6 @@ inline const Interactable* PickStashObject(const std::vector<Interactable>& list
     }
     return best;
 }
-
-// ---------------------------------------------------------------------------
-// The leader stands still
-// ---------------------------------------------------------------------------
 
 // "The leader has not moved for N ms": position-based (the speed EMA lags), and
 // reset whenever it was not fed for a while (no evidence in between).
@@ -220,7 +207,6 @@ public:
         return m_since != 0 && now >= m_since && now - m_since >= static_cast<uint64_t>(ms < 0 ? 0 : ms);
     }
     uint64_t Since() const { return m_since; }
-    void Reset() { *this = LeaderIdleTracker{}; }
 
 private:
     static constexpr uint64_t kGapMs = 400;
@@ -230,10 +216,6 @@ private:
     Vec2     m_anchor;
     bool     m_have = false;
 };
-
-// ---------------------------------------------------------------------------
-// Tabs
-// ---------------------------------------------------------------------------
 
 struct TabInfo {
     int         index = -1;
@@ -256,33 +238,16 @@ inline int FindTab(const std::vector<TabInfo>& tabs, std::string_view wanted) {
 }
 
 enum class TabAction : uint8_t {
-    UseOpen = 0,     // no tab wanted: deposit into whatever is open
-    AlreadyActive,   // the wanted tab is selected
+    AlreadyActive = 0,  // the wanted tab is selected
     Click,           // click its rect
     OpenList,        // its list entry is hidden: click the list toggle first
     NotFound,        // no tab of that name
     NotVisible       // found, but not on screen and no toggle to open its list
 };
 
-inline const char* TabActionName(TabAction a) {
-    switch (a) {
-        case TabAction::UseOpen:       return "use the open tab";
-        case TabAction::AlreadyActive: return "already selected";
-        case TabAction::Click:         return "click it";
-        case TabAction::OpenList:      return "open the tab list";
-        case TabAction::NotFound:      return "not found";
-        case TabAction::NotVisible:    return "not visible";
-    }
-    return "?";
-}
-
-inline TabAction DecideTab(const std::vector<TabInfo>& tabs, bool toggleClickable, std::string_view wanted,
-                           int& outIndex) {
-    outIndex = -1;
-    if (Trim(wanted).empty()) return TabAction::UseOpen;
-    const int i = FindTab(tabs, wanted);
+// How to select the tab at place `i` of the list (-1: not in it).
+inline TabAction DecideTab(const std::vector<TabInfo>& tabs, bool toggleClickable, int i) {
     if (i < 0) return TabAction::NotFound;
-    outIndex = i;
     const TabInfo& t = tabs[static_cast<size_t>(i)];
     if (t.active == 1) return TabAction::AlreadyActive;
     if (t.Clickable()) return TabAction::Click;
@@ -290,14 +255,40 @@ inline TabAction DecideTab(const std::vector<TabInfo>& tabs, bool toggleClickabl
     return TabAction::NotVisible;
 }
 
+// The selected tab, a TabInfo with active != 1 when the host cannot tell which it is.
+inline TabInfo SelectedTab(const std::vector<TabInfo>& tabs) {
+    for (const auto& t : tabs)
+        if (t.active == 1) return t;
+    return {};
+}
+
+// A tab of an earlier reading in a fresh one: by its place in the list and its name (two
+// tabs may share a name), else by the name alone; -1 when it is gone.
+inline int FindTabAgain(const std::vector<TabInfo>& tabs, const TabInfo& was) {
+    const std::string key = FoldCase(Trim(was.name));
+    for (size_t i = 0; i < tabs.size(); ++i)
+        if (tabs[i].index == was.index && FoldCase(Trim(tabs[i].name)) == key) return static_cast<int>(i);
+    return FindTab(tabs, was.name);
+}
+
+// "The open tab" is the one that was selected when the stash opened, not the one the bot
+// clicked last.
+enum class OpenTabStep : uint8_t {
+    AsItIs = 0,   // the bot has clicked no tab yet: deposit into whatever is selected
+    SwitchBack,   // select the remembered tab first
+    Unknown       // the host could not name it: no deposit into a tab you did not choose
+};
+
+inline OpenTabStep DecideOpenTab(bool tabClicked, const TabInfo& openTab) {
+    if (!tabClicked) return OpenTabStep::AsItIs;
+    return openTab.active == 1 ? OpenTabStep::SwitchBack : OpenTabStep::Unknown;
+}
+
 enum class SwitchCheck : uint8_t { Switched = 0, NotYet, Unknown };
 
-// After a tab click: did the wanted tab become the selected one? The host's
-// IsActive decides when it knows it; otherwise (own stash only) a change of the
-// open storage inventory id is taken as the switch; else Unknown.
-inline SwitchCheck CheckTabSwitched(const std::vector<TabInfo>& tabs, std::string_view wanted, int openIdBefore,
-                                    int openIdNow, bool guild) {
-    const int i = FindTab(tabs, wanted);
+// After a tab click: is the wanted tab (place `i` of the list) selected now? The host's IsActive decides when
+// it knows; else, for the own stash only, a changed open storage inventory id counts as the switch.
+inline SwitchCheck CheckTabSwitched(const std::vector<TabInfo>& tabs, int i, int openIdBefore, int openIdNow, bool guild) {
     if (i >= 0) {
         const int a = tabs[static_cast<size_t>(i)].active;
         if (a == 1) return SwitchCheck::Switched;
@@ -307,21 +298,49 @@ inline SwitchCheck CheckTabSwitched(const std::vector<TabInfo>& tabs, std::strin
     return SwitchCheck::Unknown;
 }
 
-// ---------------------------------------------------------------------------
-// Deposit: per-item confirmation (port of the host's StashTransfer::Tracker
-// rule, time injected)
-// ---------------------------------------------------------------------------
+// The backpack's grid is on screen and readable: every deposit click is placed by it. A
+// listing without the backpack carries an empty grid, which reads as the window's corner.
+inline bool GridUsable(const InventoryState& inv) {
+    return inv.backpackOpen && inv.backpack.valid && inv.backpack.cell > 1.f;
+}
+
+// The wanted stash itself is on screen: its storage grid is listed or, while a tab switch
+// replaces that grid, the host's tab list of it says it is open (`tabsStatus` >= 0). The
+// backpack alone proves nothing: a vendor and a trade show it too, and a Ctrl+click there
+// sells or hands over the item.
+inline bool StashPanelThere(const InventoryState& inv, bool guild, int tabsStatus) {
+    if (tabsStatus >= 0) return true;
+    return guild ? inv.guildOpen : inv.stashOpen && !inv.guildOpen;
+}
+
+// Whose window is on screen after a hold: you may have closed the stash the bot opened and
+// opened something else.
+enum class HeldPanel : uint8_t {
+    Unknown = 0,  // not told yet: no click and no Esc
+    Ours,         // the stash is still open
+    Closed,       // nothing is open
+    Yours         // the stash is not there, and something else may be
+};
+
+// `there`: StashPanelThere on this listing. Only a listing requested after the hold ended
+// (`sinceMs`) counts; the stash may still be opening, so it gets `waitMs` to show.
+inline HeldPanel JudgeHeldPanel(const InventoryState& inv, bool there, uint64_t sinceMs, uint64_t now, uint64_t waitMs) {
+    if (inv.stamp >= sinceMs) {
+        if (there) return HeldPanel::Ours;
+        if (!inv.anyPanelOpen) return HeldPanel::Closed;
+    }
+    return now - sinceMs > waitMs ? HeldPanel::Yours : HeldPanel::Unknown;
+}
+
+// Per-item confirmation of a deposit: the rule of the host's Tracker (POEFixer/core/StashTransferPolicy.h).
 //
-// A dispatched Ctrl+click puts the item IN FLIGHT for confirmWindowMs; an
-// in-flight item is never re-clicked and never given up on, the queue moves on
-// to the next item meanwhile (the server queues moves; a guild stash confirms
-// only after a round trip). Only the item VANISHING from a valid backpack
-// listing scanned AFTER the click confirms the move. A window that ended with
-// the item still present (seen in a listing scanned after the window) is one
-// failed attempt; maxConfirmWindows of them = skipped. tabFullSkips skips in a
-// row (no confirmed move between them) = the tab is full: nothing is clicked any
-// more, only the items in flight still get the rest of their window. A hold ends
-// the queue (StashTask plans again).
+// A Ctrl+click puts the item in flight for confirmWindowMs. In that time it is never clicked again and never
+// given up on, and the queue goes on to the next item: the server queues moves, and a guild stash confirms
+// only after a round trip. Only the item vanishing from a backpack listing scanned after the click confirms
+// the move. Still present in a listing scanned after the window = one failed attempt; maxConfirmWindows of
+// them = skipped. tabFullSkips skips in a row without a move between them = the tab is full: nothing is
+// clicked any more, the items in flight still get the rest of their window. A hold ends the queue: StashTask
+// plans again.
 
 struct DepositParams {
     int clickDelayMs = 70;
@@ -436,12 +455,9 @@ public:
     }
     int  Moved() const { return Count(ItemState::Moved); }
     int  Skipped() const { return Count(ItemState::Skipped); }
-    int  Remaining() const { return Count(ItemState::Pending) + Count(ItemState::InFlight); }
     int  Total() const { return static_cast<int>(m_entries.size()); }
     bool TabFull() const { return m_tabFull; }
     int  ConsecutiveSkips() const { return m_consecutiveSkips; }
-    bool AnyInFlight() const { return Count(ItemState::InFlight) > 0; }
-    const std::vector<Entry>& Entries() const { return m_entries; }
 
 private:
     std::vector<Entry> m_entries;
@@ -451,10 +467,6 @@ private:
     int                m_consecutiveSkips = 0;
     bool               m_tabFull = false;
 };
-
-// ---------------------------------------------------------------------------
-// The item on the cursor
-// ---------------------------------------------------------------------------
 
 enum class CursorHold : uint8_t { Waiting = 0, Empty, Held, Unknown };
 

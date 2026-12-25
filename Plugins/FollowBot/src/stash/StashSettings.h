@@ -1,8 +1,8 @@
-// StashSettings.h - stashing, and leaving the map to stash (design §5.11): the
-// settings struct and its JSON (per-field fallback + clamp).
+// Stashing, and leaving the map to stash: the settings and their JSON (per-field fallback, then Clamp).
 #pragma once
 
 #include "../common/JsonUtil.h"
+#include "../common/Strings.h"
 #include "../world/World.h"
 
 #include <cstdint>
@@ -13,15 +13,6 @@ namespace fb {
 
 enum class StashTarget : uint8_t { Own = 0, Guild, Count };
 
-inline const char* StashTargetName(StashTarget t) {
-    switch (t) {
-        case StashTarget::Own:   return "Own stash";
-        case StashTarget::Guild: return "Guild stash";
-        case StashTarget::Count: break;
-    }
-    return "?";
-}
-
 // Items of `category` go to the tab named `tab` (the user's tab name).
 struct StashRoute {
     ItemCategory category = ItemCategory::Currency;
@@ -31,11 +22,11 @@ struct StashRoute {
 struct StashSettings {
     bool        enabled = true;
     StashTarget target = StashTarget::Own;
-    // Trigger (b): opportunistic in town / hideout.
+    // Automatic runs in town / hideout.
     bool        opportunistic = true;
     int         stashWhenUsedCells = 40;    // of 60 backpack cells (or the inventory-full flag)
     int         leaderIdleMs = 2000;        // the leader stood still this long (or is absent)
-    // Trigger (c): leave the map through an own portal, stash, come back.
+    // Automatic runs from a map: leave through an own portal, stash, come back.
     bool        leaveMapTrip = false;
     int         tripWhenUsedCells = 52;
     float       tripNoEnemyRadius = 30.f;   // cells
@@ -81,16 +72,23 @@ struct StashSettings {
     }
 };
 
+inline constexpr size_t kStashRoutesMax = 64;
+// Longer than any name the game accepts for a tab: a cut name would match no tab.
+inline constexpr size_t kTabNameMaxBytes = 256;
+inline constexpr size_t kKeepNameListMax = 512;
+inline constexpr size_t kKeepNameMaxBytes = 256;
+
 inline void Clamp(StashSettings& s) {
     s.stashWhenUsedCells = std::clamp(s.stashWhenUsedCells, 1, kBackpackCells);
     s.leaderIdleMs = std::clamp(s.leaderIdleMs, 0, 30000);
     s.tripWhenUsedCells = std::clamp(s.tripWhenUsedCells, 1, kBackpackCells);
     s.tripNoEnemyRadius = std::clamp(s.tripNoEnemyRadius, 0.f, 120.f);
     s.portalKey = std::clamp(s.portalKey, 0, 254);
-    if (s.routes.size() > 64) s.routes.resize(64);
-    for (auto& r : s.routes)
-        if (r.tab.size() > 64) r.tab.resize(64);
-    if (s.defaultTab.size() > 64) s.defaultTab.resize(64);
+    if (s.routes.size() > kStashRoutesMax) s.routes.resize(kStashRoutesMax);
+    for (auto& r : s.routes) TruncateUtf8(r.tab, kTabNameMaxBytes);
+    TruncateUtf8(s.defaultTab, kTabNameMaxBytes);
+    if (s.keepNames.size() > kKeepNameListMax) s.keepNames.resize(kKeepNameListMax);
+    for (auto& n : s.keepNames) TruncateUtf8(n, kKeepNameMaxBytes);
     s.protectedCells &= (1ull << kBackpackCells) - 1ull;
     s.keepCategories &= (1u << kItemCategoryCount) - 1u;
     s.ownClickDelayMs = std::clamp(s.ownClickDelayMs, 30, 1000);

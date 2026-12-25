@@ -8,13 +8,15 @@
 #include "../nav/PathPlanner.h"
 #include "../world/Projection.h"
 
+#include <string_view>
+
 namespace fb {
 
 void WorldClick::Start(const WorldClickTarget& target, const WorldClickParams& params, uint64_t now) {
     m_target = target;
     m_params = params;
     m_phase = Phase::Approach;
-    m_startMs = now;
+    m_startMs = m_lastTickMs = now;
     m_settleMs = 0;
     m_fail = "";
 }
@@ -22,6 +24,10 @@ void WorldClick::Start(const WorldClickTarget& target, const WorldClickParams& p
 void WorldClick::Abort(BotContext& ctx) {
     if (Active()) ctx.mover.Stop(ctx.act);
     m_phase = Phase::Idle;
+}
+
+bool WorldClick::CutOff() const {
+    return m_phase == Phase::Failed && std::string_view(m_fail) == ActResultName(ActResult::Aborted);
 }
 
 WorldClickStatus WorldClick::Fail(BotContext& ctx, const char* why) {
@@ -34,6 +40,11 @@ WorldClickStatus WorldClick::Fail(BotContext& ctx, const char* why) {
 
 WorldClickStatus WorldClick::Tick(BotContext& ctx) {
     const World& w = ctx.w;
+    if (Active() && !w.self.HasPosition()) {   // not read this tick: no place to walk or click from
+        ctx.mover.Stop(ctx.act);
+        ctx.stuck.NoteIdle(w, ctx.now);
+        return WorldClickStatus::Running;
+    }
     switch (m_phase) {
         case Phase::Idle:
             return WorldClickStatus::Failed;
@@ -42,6 +53,9 @@ WorldClickStatus WorldClick::Tick(BotContext& ctx) {
         case Phase::Failed:
             return WorldClickStatus::Failed;
         case Phase::Approach: {
+            constexpr uint64_t kHoldGapMs = 400;   // a longer gap between ticks = a hold
+            if (ctx.now > m_lastTickMs + kHoldGapMs) m_startMs += ctx.now - m_lastTickMs;
+            m_lastTickMs = ctx.now;
             if (ctx.now - m_startMs > static_cast<uint64_t>(m_params.approachTimeoutMs))
                 return Fail(ctx, Key("click_fail_timeout"));
             const float dist = Dist(w.self.grid, m_target.grid);
@@ -60,7 +74,7 @@ WorldClickStatus WorldClick::Tick(BotContext& ctx) {
                 ctx.stuck.NoteIdle(w, ctx.now);
                 return WorldClickStatus::Running;
             }
-            const PlanStatus ps = ctx.planner.Update(w.self.grid, m_target.grid, ctx.now);
+            const PlanStatus ps = ctx.planner.Update(w.self.grid, m_target.grid, ctx.now, PursueObject(m_target.id));
             if (ps == PlanStatus::Unreachable) return Fail(ctx, Key("click_fail_unreachable"));
             const RecoveryState rs = ctx.stuck.Tick(w, ctx.mover, ctx.planner, ctx.act, ctx.log, m_target.grid,
                                                     m_params.interactRange, true, ctx.now);

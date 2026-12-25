@@ -1,14 +1,13 @@
-// UiDebug.cpp - the Debug tab: overlay toggles, status window, the decision
-// log, the self-service RE tools and live skills / buffs.
+// The Debug tab: overlay switches, status window, tools, the decision log, live skills / buffs.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
 #include "../common/Clock.h"
-#include "../common/Strings.h"
+#include "LogView.h"
 #include "Tabs.h"
 
 #include <algorithm>
-#include <cstdio>
+#include <iterator>
 #include <mutex>
 
 using namespace fb;
@@ -20,22 +19,51 @@ using PluginUi::Tip;
 
 namespace {
 
-// The status window's corners (DebugSettings::statusAnchor order).
+// DebugSettings::statusAnchor order.
 constexpr const char* kAnchorKeys[] = {I18n::Key("debug_anchor_top_left"),     I18n::Key("debug_anchor_top_centre"),
                                        I18n::Key("debug_anchor_top_right"),    I18n::Key("debug_anchor_bottom_left"),
                                        I18n::Key("debug_anchor_bottom_centre"), I18n::Key("debug_anchor_bottom_right")};
 
-// "Find UI by control name" match kinds (FollowBotPlugin::m_findUiMatch order).
+// FollowBotPlugin::m_findUiMatch order.
 constexpr const char* kFindMatchKeys[] = {I18n::Key("debug_find_exact"), I18n::Key("debug_find_prefix"),
                                           I18n::Key("debug_find_text")};
 
-// The debug walks' targets.
 constexpr InteractKind kWalks[] = {InteractKind::Stash,          InteractKind::GuildStash, InteractKind::Portal,
                                    InteractKind::AreaTransition, InteractKind::Checkpoint, InteractKind::Waypoint};
 
-// A log line as shown: "<seconds> s <category>: <text>".
-std::string LogLineText(double agoSeconds, const char* category, const std::string& text) {
-    return I18n::TrF("debug_log_line", {{"seconds", Num("%6.1f", agoSeconds)}, {"category", category}, {"text", text}});
+// What the world overlay draws (two columns in a wide menu).
+struct OverlaySwitch {
+    const char* label;
+    const char* id;
+    bool DebugSettings::* on;
+    const char* tip;
+};
+constexpr OverlaySwitch kOverlaySwitches[] = {
+    {I18n::Key("debug_ov_path"), "ovPath", &DebugSettings::showPath, I18n::Key("debug_ov_path_tip")},
+    {I18n::Key("debug_ov_lookahead"), "ovLook", &DebugSettings::showLookahead, I18n::Key("debug_ov_lookahead_tip")},
+    {I18n::Key("debug_ov_cursor"), "ovCursor", &DebugSettings::showCursor, I18n::Key("debug_ov_cursor_tip")},
+    {I18n::Key("debug_ov_leader"), "ovLeader", &DebugSettings::showLeader, I18n::Key("debug_ov_leader_tip")},
+    {I18n::Key("debug_ov_circles"), "ovCircles", &DebugSettings::showCircles, I18n::Key("debug_ov_circles_tip")},
+    {I18n::Key("debug_ov_route"), "ovRoute", &DebugSettings::showRoute, I18n::Key("debug_ov_route_tip")},
+    {I18n::Key("debug_ov_objects"), "ovObjects", &DebugSettings::showInteractables, I18n::Key("debug_ov_objects_tip")},
+    {I18n::Key("debug_ov_loot"), "ovLoot", &DebugSettings::showLoot, I18n::Key("debug_ov_loot_tip")},
+    {I18n::Key("debug_ov_combat"), "ovCombat", &DebugSettings::showCombat, I18n::Key("debug_ov_combat_tip")},
+    {I18n::Key("debug_ov_stuck"), "ovStuck", &DebugSettings::showStuck, I18n::Key("debug_ov_stuck_tip")},
+};
+
+// The decision log as drawn. Render thread; one plugin instance per DLL.
+struct LogList {
+    ui::LogView view;
+    float       widest = 0.0f;     // of its lines, in pixels at `fontSize`
+    float       fontSize = 0.0f;
+};
+LogList g_logList;
+constexpr double kWidestAgeSeconds = 99999.9;
+
+std::string LogLineText(double agoSeconds, const ui::LogRow& row) {
+    return I18n::TrF("debug_log_line", {{"seconds", Num("%6.1f", agoSeconds)},
+                                        {"category", I18n::Tr(LogCatName(row.cat))},
+                                        {"text", row.text}});
 }
 
 }  // namespace
@@ -45,36 +73,19 @@ void FollowBotPlugin::DrawTabDebug() {
     const BotView* v = m_uiView.get();
     bool changed = false;
 
-    // --- Overlay -----------------------------------------------------------
     PluginUi::BeginCard("##overlay");
     Heading(ICON_FA_EYE, I18n::Tr("debug_overlay"), I18n::Tr("debug_overlay_help"));
     changed |= Check(I18n::Tr("debug_show_overlay"), "overlay", &d.overlay, I18n::Tr("debug_show_overlay_tip"));
     ImGui::BeginDisabled(!d.overlay);
-    if (PluginUi::WideEnoughForTwoColumns() && ImGui::BeginTable("##ovcols", 2, ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::TableNextColumn();
-        changed |= Check(I18n::Tr("debug_ov_path"), "ovPath", &d.showPath, I18n::Tr("debug_ov_path_tip"));
-        changed |= Check(I18n::Tr("debug_ov_lookahead"), "ovLook", &d.showLookahead, I18n::Tr("debug_ov_lookahead_tip"));
-        changed |= Check(I18n::Tr("debug_ov_cursor"), "ovCursor", &d.showCursor, I18n::Tr("debug_ov_cursor_tip"));
-        changed |= Check(I18n::Tr("debug_ov_leader_route"), "ovLeader", &d.showLeader, I18n::Tr("debug_ov_leader_tip"));
-        changed |= Check(I18n::Tr("debug_ov_circles"), "ovCircles", &d.showCircles, I18n::Tr("debug_ov_circles_tip"));
-        ImGui::TableNextColumn();
-        changed |= Check(I18n::Tr("debug_ov_route"), "ovRoute", &d.showRoute, I18n::Tr("debug_ov_route_tip"));
-        changed |= Check(I18n::Tr("debug_ov_objects"), "ovObjects", &d.showInteractables, I18n::Tr("debug_ov_objects_tip"));
-        changed |= Check(I18n::Tr("debug_ov_loot"), "ovLoot", &d.showLoot, I18n::Tr("debug_ov_loot_tip"));
-        changed |= Check(I18n::Tr("debug_ov_combat"), "ovCombat", &d.showCombat, I18n::Tr("debug_ov_combat_tip"));
-        changed |= Check(I18n::Tr("debug_ov_stuck"), "ovStuck", &d.showStuck, I18n::Tr("debug_ov_stuck_tip"));
-        ImGui::EndTable();
-    } else {
-        changed |= Check(I18n::Tr("debug_ov_path"), "ovPath", &d.showPath, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_lookahead"), "ovLook", &d.showLookahead, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_cursor"), "ovCursor", &d.showCursor, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_leader"), "ovLeader", &d.showLeader, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_route"), "ovRoute", &d.showRoute, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_circles"), "ovCircles", &d.showCircles, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_objects"), "ovObjects", &d.showInteractables, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_loot"), "ovLoot", &d.showLoot, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_combat"), "ovCombat", &d.showCombat, nullptr);
-        changed |= Check(I18n::Tr("debug_ov_stuck"), "ovStuck", &d.showStuck, nullptr);
+    const bool twoCols = PluginUi::WideEnoughForTwoColumns();
+    if (!twoCols || ImGui::BeginTable("##ovcols", 2, ImGuiTableFlags_SizingStretchSame)) {
+        if (twoCols) ImGui::TableNextColumn();
+        for (size_t i = 0; i < std::size(kOverlaySwitches); ++i) {
+            if (twoCols && i == std::size(kOverlaySwitches) / 2) ImGui::TableNextColumn();
+            const OverlaySwitch& o = kOverlaySwitches[i];
+            changed |= Check(I18n::Tr(o.label), o.id, &(d.*o.on), I18n::Tr(o.tip));
+        }
+        if (twoCols) ImGui::EndTable();
     }
     ImGui::EndDisabled();
     changed |= Check(I18n::Tr("debug_status_window"), "statusWin", &d.statusWindow, I18n::Tr("debug_status_window_tip"));
@@ -95,22 +106,20 @@ void FollowBotPlugin::DrawTabDebug() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Tools ---------------------------------------------------------------
     PluginUi::BeginCard("##tools");
     Heading(ICON_FA_TOOLBOX, I18n::Tr("debug_tools"), I18n::Tr("debug_tools_help"));
     const bool uiNames = ctx()->Ui.HasControlNames();
     const bool uiSearch = ctx()->Ui.HasFindElements();
     if (ImGui::Button(I18n::TrId("debug_dump_entities"))) RequestJob(Job::DumpEntities);
     Tip(I18n::Tr("debug_dump_entities_tip"));
-    ImGui::SameLine();
+    ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("debug_dump_ui")));
     if (ImGui::Button(I18n::TrId("debug_dump_ui"))) RequestJob(Job::DumpUi);
     Tip(uiNames ? I18n::Tr("debug_dump_ui_tip") : I18n::Tr("debug_dump_ui_tip_old"));
-    ImGui::SameLine();
+    ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("debug_probe_death")));
     if (PluginUi::SubtleButton(I18n::TrId("debug_probe_death"))) RequestJob(Job::ProbeDeath);
     Tip(I18n::Tr("debug_probe_death_tip"));
     ImGui::Spacing();
 
-    // Find UI elements by their locale-independent control name.
     ImGui::TextUnformatted(I18n::Tr("debug_find_ui"));
     ImGui::SameLine();
     ImGui::TextDisabled("?");
@@ -126,16 +135,18 @@ void FollowBotPlugin::DrawTabDebug() {
         float widest = 0.0f;
         for (const char* m : matches) widest = (std::max)(widest, ImGui::CalcTextSize(m).x);
         const float comboW = widest + st.FramePadding.x * 2.0f + ImGui::GetFrameHeight();
+        // One line when the text field keeps a useful width; else it takes a line of its own.
         const float avail = ImGui::GetContentRegionAvail().x;
-        const float inputW = (std::max)(em * 8.0f, avail - comboW - findW - st.ItemSpacing.x * 2.0f);
+        const float beside = avail - comboW - findW - st.ItemSpacing.x * 2.0f;
+        const float inputW = beside >= em * 8.0f ? beside : avail;
         ImGui::SetNextItemWidth(inputW);
         const bool enter = PluginUi::InputString("##findUiText", I18n::Tr("debug_find_hint"), m_findUiText,
                                                  ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::SameLine();
+        ui::SameLineIfFits(comboW);
         ImGui::SetNextItemWidth(comboW);
         PluginUi::Combo("##findUiMatch", m_findUiMatch, matches.data(), static_cast<int>(matches.size()));
         Tip(I18n::Tr("debug_find_match_tip"));
-        ImGui::SameLine();
+        ui::SameLineIfFits(findW);
         const bool find = ImGui::Button(findLabel);
         Check(I18n::Tr("debug_find_visible"), "findUiVisible", &m_findUiVisibleOnly, I18n::Tr("debug_find_visible_tip"));
         if ((find || enter) && uiSearch) {
@@ -152,13 +163,14 @@ void FollowBotPlugin::DrawTabDebug() {
     if (!uiSearch) ui::HostNote(I18n::Tr("debug_find_needs_365"));
     ImGui::Spacing();
     ImGui::TextUnformatted(I18n::Tr("debug_walk_to"));
-    for (size_t i = 0; i < sizeof(kWalks) / sizeof(kWalks[0]); ++i) {
-        if (i % 3 != 0) ImGui::SameLine();
-        if (PluginUi::SubtleButton(I18n::TrId(InteractKindName(kWalks[i])))) RequestDebugWalk(kWalks[i], m_debugWalkClick);
+    for (size_t i = 0; i < std::size(kWalks); ++i) {
+        const char* name = InteractKindName(kWalks[i]);
+        if (i != 0) ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr(name)));
+        if (PluginUi::SubtleButton(I18n::TrId(name))) RequestDebugWalk(kWalks[i], m_debugWalkClick);
     }
     Check(I18n::Tr("debug_walk_click"), "walkClick", &m_debugWalkClick, I18n::Tr("debug_walk_click_tip"));
     if (m_debugActive.load()) {
-        ImGui::SameLine();
+        ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("debug_walk_stop")));
         if (ImGui::Button(I18n::TrId("debug_walk_stop"))) m_debugCancel = true;
     }
     if (v && !v->debugResult.empty()) {
@@ -172,7 +184,6 @@ void FollowBotPlugin::DrawTabDebug() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Decision log ----------------------------------------------------------
     PluginUi::BeginCard("##log");
     Heading(ICON_FA_SCROLL, I18n::Tr("debug_log"), I18n::Tr("debug_log_help"));
     {
@@ -186,39 +197,41 @@ void FollowBotPlugin::DrawTabDebug() {
         int sel = m_logCat + 1;
         if (PluginUi::Combo("##logCat", sel, cats.data(), static_cast<int>(cats.size()))) m_logCat = sel - 1;
     }
-    const std::vector<LogLine> lines = m_log.Snapshot();
+    LogList& list = g_logList;
+    const bool remade = list.view.Refresh(m_log, m_logCat, m_logFilter, I18n::Revision(), &I18n::Tr, &EnglishText);
+    const std::vector<ui::LogRow>& rows = list.view.Rows();
+    if (remade || list.fontSize != ImGui::GetFontSize()) {
+        // The list scrolls sideways to the end of the longest line, whichever lines are visible.
+        list.fontSize = ImGui::GetFontSize();
+        list.widest = 0.0f;
+        for (const ui::LogRow& r : rows)
+            list.widest = (std::max)(list.widest, ImGui::CalcTextSize(LogLineText(kWidestAgeSeconds, r).c_str()).x);
+    }
     const uint64_t now = NowMs();
-    std::string copy;   // the lines shown, in English (for bug reports, like the log file)
-    const float h = ImGui::GetTextLineHeightWithSpacing() * 12.0f;
-    if (ImGui::BeginChild("##logLines", ImVec2(0.0f, h), ImGuiChildFlags_Borders)) {
-        for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
-            if (m_logCat >= 0 && static_cast<int>(it->cat) != m_logCat) continue;
-            const std::string text = ui::Text(it->text);
-            const std::string english = Render(it->text, &EnglishText);
-            // The filter finds the line in the program language or in its English words.
-            if (!MatchesLogFilter(text, english, m_logFilter)) continue;
-            const double ago = static_cast<double>(now >= it->timeMs ? now - it->timeMs : 0) / 1000.0;
-            const char* catKey = LogCatName(it->cat);
-            ImGui::TextUnformatted(LogLineText(ago, I18n::Tr(catKey), text).c_str());
-            const char* catEnglish = EnglishText(catKey);
-            char prefix[64];
-            std::snprintf(prefix, sizeof(prefix), "%7.1fs  %-7s ", ago, catEnglish ? catEnglish : catKey);
-            copy += prefix;
-            copy += english;
-            copy += '\n';
-        }
+    const float h = ImGui::GetTextLineHeightWithSpacing() * 12.0f + ImGui::GetStyle().WindowPadding.y * 2.0f +
+                    ImGui::GetStyle().ScrollbarSize;
+    ImGui::SetNextWindowContentSize(ImVec2(list.widest, 0.0f));
+    if (ImGui::BeginChild("##logLines", ImVec2(0.0f, h), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar)) {
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(rows.size()));
+        while (clipper.Step())
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+                const ui::LogRow& r = rows[static_cast<size_t>(i)];
+                ImGui::TextUnformatted(LogLineText(ui::LogView::AgeSeconds(now, r.timeMs), r).c_str());
+            }
     }
     ImGui::EndChild();
-    if (PluginUi::SubtleButton(I18n::TrId("debug_log_copy"))) ImGui::SetClipboardText(copy.c_str());
+    if (PluginUi::SubtleButton(I18n::TrId("debug_log_copy")))
+        ImGui::SetClipboardText(
+            ui::LogView::EnglishLines(m_log, m_logCat, m_logFilter, &I18n::Tr, &EnglishText, now).c_str());
     Tip(I18n::Tr("debug_log_copy_tip"));
-    ImGui::SameLine();
+    ui::SameLineIfFits(PluginUi::ButtonWidth(I18n::Tr("debug_log_clear")));
     if (PluginUi::SubtleButton(I18n::TrId("debug_log_clear"))) m_log.Clear();
-    ImGui::SameLine();
+    ui::SameLineIfFits(ui::CheckWidth(I18n::Tr("debug_log_file")));
     changed |= Check(I18n::Tr("debug_log_file"), "logFile", &d.logToFile, I18n::Tr("debug_log_file_tip"));
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Live skills / buffs --------------------------------------------------
     PluginUi::BeginCard("##live");
     Heading(ICON_FA_WAND_MAGIC_SPARKLES, I18n::Tr("debug_live"), I18n::Tr("debug_live_help"));
     Check(I18n::Tr("debug_live_read"), "liveSkills", &m_showSkillsLive, I18n::Tr("debug_live_read_tip"));

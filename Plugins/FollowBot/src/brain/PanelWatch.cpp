@@ -60,6 +60,15 @@ void PanelWatch::Observe(const InventoryState& inv, const PanelWatchInput& in) {
         m_closeEscMs = 0;
         m_fruitless = 0;
     }
+    // The menu a task's Esc opened. The time of that press is the last press: a menu the
+    // task has closed itself may still read as open for a moment.
+    if (in.escapeMenu && !m_ownMenu && in.taskEscMs != 0 && in.taskEscMs != m_taskEscSeen &&
+        in.now - in.taskEscMs <= kMenuWithinMs && in.lastUserActivityMs <= in.taskEscMs) {
+        m_taskEscSeen = in.taskEscMs;
+        m_ownMenu = true;
+        m_menuTries = 0;
+        m_lastEscMs = in.taskEscMs;
+    }
     if (m_ownMenu && (!in.escapeMenu || (m_menuTries >= kMenuEscTries && in.now - m_lastEscMs >= kEscEveryMs)))
         m_ownMenu = false;
 

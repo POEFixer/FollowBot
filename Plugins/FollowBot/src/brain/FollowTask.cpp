@@ -7,8 +7,6 @@
 #include "../move/StuckRecovery.h"
 #include "../nav/PathPlanner.h"
 
-#include <cstdio>
-
 namespace fb {
 
 const char* FollowTask::ModeName(Mode m) {
@@ -19,7 +17,6 @@ const char* FollowTask::ModeName(Mode m) {
         case Mode::NotHere:       return Key("mode_not_here");
         case Mode::Holding:       return Key("mode_holding");
         case Mode::Following:     return Key("mode_following");
-        case Mode::LostHold:      return Key("mode_lost_hold");
         case Mode::Seeking:       return Key("mode_seeking");
         case Mode::WaitingAtLast: return Key("mode_waiting_at_last");
         case Mode::WaitingBeyond: return Key("mode_waiting_beyond");
@@ -72,9 +69,14 @@ void FollowTask::Abort(BotContext& ctx) {
     m_haveGoal = false;
 }
 
+void FollowTask::Reset(BotContext& ctx) {
+    Abort(ctx);
+    m_giveUpUntilMs = 0;
+}
+
 void FollowTask::MoveToward(BotContext& ctx, const Vec2& goal, float arrival) {
     const World& w = ctx.w;
-    if (m_giveUpUntilMs != 0 && ctx.now < m_giveUpUntilMs) {
+    if (ctx.now < m_giveUpUntilMs && w.gate.areaCounter == m_giveUpArea) {
         StopMoving(ctx);
         m_mode = Mode::GaveUp;
         if (ctx.mover.MoveKeyNeverWalked()) ctx.report.detail = Tr("log_stuck_move_key");
@@ -102,6 +104,7 @@ void FollowTask::MoveToward(BotContext& ctx, const Vec2& goal, float arrival) {
         ctx.stuck.Tick(w, ctx.mover, ctx.planner, ctx.act, ctx.log, goal, arrival, true, ctx.now);
     if (rs == RecoveryState::GaveUp) {
         m_giveUpUntilMs = ctx.now + static_cast<uint64_t>(ctx.p.follow.stuck.followRetryMs);
+        m_giveUpArea = w.gate.areaCounter;
         StopMoving(ctx);
         m_mode = Mode::GaveUp;
         if (ctx.mover.MoveKeyNeverWalked()) ctx.report.detail = Tr("log_stuck_move_key");
@@ -117,6 +120,14 @@ void FollowTask::MoveToward(BotContext& ctx, const Vec2& goal, float arrival) {
     m_moving = ms == MoveStatus::Moving || ms == MoveStatus::Activating;
     if (ms == MoveStatus::NoKey) ctx.report.detail = Tr("follow_no_move_key");
     else if (ms == MoveStatus::NoProjection) ctx.report.detail = Tr("follow_no_projection");
+}
+
+// Close enough to him: stand.
+TaskStatus FollowTask::Hold(BotContext& ctx, const Vec2& leader) {
+    StopMoving(ctx);
+    m_mode = Mode::Holding;
+    ctx.report.detail = TrF("follow_near_leader", {{"cells", Num("%.0f", Dist(ctx.w.self.grid, leader))}});
+    return TaskStatus::Running;
 }
 
 TaskStatus FollowTask::Tick(BotContext& ctx) {
@@ -157,12 +168,7 @@ TaskStatus FollowTask::TickInner(BotContext& ctx) {
         // deferred (Pick My Loot's cursor) or failed must not turn "walking to
         // stopDistance" into "standing until followDistance".
         m_wantMove = NextMoving(m_wantMove, dist, f.followDistance, f.stopDistance);
-        if (!m_wantMove) {
-            StopMoving(ctx);
-            m_mode = Mode::Holding;
-            ctx.report.detail = TrF("follow_near_leader", {{"cells", Num("%.0f", Dist(w.self.grid, L.info.grid))}});
-            return TaskStatus::Running;
-        }
+        if (!m_wantMove) return Hold(ctx, L.info.grid);
         m_mode = Mode::Following;
         ctx.report.hasTarget = true;
         ctx.report.target = m_goal;
@@ -192,9 +198,10 @@ TaskStatus FollowTask::TickInner(BotContext& ctx) {
             ctx.report.detail = Tr("mode_waiting_beyond");
             return TaskStatus::Running;
         }
-        if (!L.vanish.active && ctx.now - L.lastSeenMs < static_cast<uint64_t>(f.lostHoldMs) && m_haveGoal) {
-            m_mode = Mode::LostHold;
-            ctx.report.detail = Tr("mode_lost_hold");
+        if (!L.vanish.active && m_haveGoal) {
+            // Missing for a moment: the tracker says in about 120 ms how he left, if he did.
+            if (!m_wantMove) return Hold(ctx, L.lastGrid);
+            m_mode = Mode::Following;
         } else {
             // Seek his last position, then wait there with the reason.
             m_goal = L.vanish.active ? L.vanish.lastGrid : L.lastGrid;
@@ -221,12 +228,7 @@ TaskStatus FollowTask::TickInner(BotContext& ctx) {
     return TaskStatus::Running;
 }
 
-// ---------------------------------------------------------------------------
-// Debug walk
-// ---------------------------------------------------------------------------
-
 void WalkToTask::Start(BotContext& ctx) {
-    m_startMs = ctx.now;
     m_targetId = 0;
     m_result.clear();
     const Interactable* it = ctx.w.NearestInteractable(m_kind, ctx.w.self.grid);

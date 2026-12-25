@@ -1,7 +1,5 @@
-// DebugTools.cpp - self-service RE tools (design §5.13): entity dump, UI-tree
-// dump (text, rects and - host 365+ - locale-independent control names), the
-// "Find UI by control name" probe and the death-screen probe. Run on the worker
-// between ticks.
+// The Debug tab's tools: entity dump, UI-tree dump, "Find UI by control name" and the death-screen probe. They
+// run on the worker between ticks.
 // FB_TESTS_EXCLUDE: SDK adapter; not built into tests/.
 #include "../FollowBotPlugin.h"
 
@@ -94,9 +92,7 @@ std::string ControlNamePath(const PluginSDK::Context& sdk, uintptr_t addr, uintp
     return out;
 }
 
-// "Find UI by control name": up to 12 matches below the game UI root with their
-// control-name path, visibility, rectangle and localized text, one line each
-// (texts the Debug tab and the decision log translate).
+// Up to 12 matches below the game UI root, one line each; the Debug tab and the decision log translate them.
 std::vector<LocText> FindUiElements(const PluginSDK::Context* sdk, const std::string& query, int match, bool visibleOnly) {
     std::vector<LocText> lines;
     if (!sdk) {
@@ -315,7 +311,6 @@ void FollowBotPlugin::RunJob(Job j, BotContext& ctx) {
         case Job::None:
             return;
     }
-    // One log line per entry; the Debug tab shows them all.
     for (const LocText& line : result) m_log.Add(LogCat::General, line);
     m_brain.SetDebugResult(std::move(result));
 }

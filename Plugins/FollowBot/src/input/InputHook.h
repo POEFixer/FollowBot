@@ -3,12 +3,15 @@
 //
 // A thread with WH_MOUSE_LL + WH_KEYBOARD_LL hooks and a message loop. It
 // counts only NON-injected events (LLMHF_INJECTED / LLKHF_INJECTED clear: the
-// bot's own SendInput never counts) while the game window is in front. It
-// never blocks or swallows input: the callback stamps an atomic and passes the
-// event on. Only one monitor may run per process (the hook procedures are
+// bot's own SendInput never counts) while the game window is in front. A key or
+// button that is simply held counts for as long as it is held (HeldInput.h): a timer
+// of the hook thread stamps meanwhile, and runs only then. It never blocks or
+// swallows input: every event of the PC waits for the callback, which only stamps
+// and passes it on. Only one monitor may run per process (the hook procedures are
 // global); a second Start() fails.
 #pragma once
 
+#include "HeldInput.h"
 #include "MouseMoveFilter.h"
 
 #include <Windows.h>
@@ -35,15 +38,19 @@ public:
 
     // steady ms (fb::NowMs) of the last user event while the game was in front; 0 = none.
     uint64_t LastActivityMs() const { return m_lastActivityMs.load(); }
-    // Ignore mouse movement that stays within this many pixels (jitter of a
-    // resting mouse, MouseMoveFilter.h); clicks, wheel and keys always count.
-    void SetMoveThresholdPx(int px) { m_moveThreshold.store(px); }
+    // The user did something the hook could not see (it was not running).
+    void NoteNow() { Stamp(); }
 
 private:
     static LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp);
     static LRESULT CALLBACK KeyboardProc(int code, WPARAM wp, LPARAM lp);
     void ThreadMain();
     void Stamp();
+    // Hook thread only: a physical press (release) of a key or button, and the timer while one is held.
+    void NoteDown(int vk);
+    void WatchHeld();
+    bool NoteUp(int vk) { return m_held.OnUp(vk); }
+    void OnHoldTimer();
     bool GameInFront() const;
 
     std::thread           m_thread;
@@ -52,8 +59,9 @@ private:
     std::atomic<DWORD>    m_threadId{0};
     std::atomic<uintptr_t> m_game{0};
     std::atomic<uint64_t> m_lastActivityMs{0};
-    std::atomic<int>      m_moveThreshold{3};
-    MouseMoveFilter       m_moves;   // hook thread only
+    MouseMoveFilter       m_moves;   // hook thread only, like the two below
+    HeldInput             m_held;
+    UINT_PTR              m_holdTimer = 0;   // 0 = nothing held
 };
 
 }  // namespace fb

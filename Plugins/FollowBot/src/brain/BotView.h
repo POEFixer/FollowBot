@@ -1,12 +1,13 @@
 // BotView.h - the immutable picture the worker publishes after every tick for
-// the render thread: the debug overlay, the status window and the settings
-// tabs' diagnostics read only this (shared_ptr<const BotView>).
+// the render thread (shared_ptr<const BotView>): the debug overlay, the status
+// window and the settings tabs show it. The decision log (BotLog.h) and the
+// diagnostics of the Loot tab (PickupTask) and of the Stash tab (StashDiag.h)
+// have a channel of their own.
 #pragma once
 
 #include "../world/World.h"
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,10 +36,8 @@ struct BlockView {
 
 struct BotView {
     uint64_t    nowMs = 0;
-    uint64_t    tick = 0;
     bool        running = false;
     bool        paused = false;
-    bool        debugWalk = false;
     // Texts are keys (lang/en.json) or LocTexts: the render thread translates them.
     std::string gateReason;          // a key; empty = not holding
     std::string mode;                // a key: what the bot does
@@ -62,7 +61,6 @@ struct BotView {
 
     // Self / leader.
     Vec2        selfGrid;
-    Vec3        selfWorld;
     float       hpPct = 0.f;
     bool        leaderConfigured = false;
     bool        leaderVisible = false;
@@ -79,8 +77,6 @@ struct BotView {
     // Movement.
     std::vector<Vec2> path;
     std::string planStatus;          // a key
-    bool        hasGoal = false;
-    Vec2        goal;
     bool        hasLookahead = false;
     Vec2        lookahead;
     bool        hasCursor = false;
@@ -108,15 +104,13 @@ struct BotView {
 
     // Session.
     int         deathsMap = 0, deathsSession = 0;
-    uint64_t    runMs = 0;
 
     // Read on request for the Debug / Skills tabs.
     std::vector<SkillInfo> skills;
     std::vector<BuffInfo>  selfBuffs;
     std::vector<BuffInfo>  leaderBuffs;
 
-    // Projection of this tick (the overlay re-projects with a fresh matrix
-    // when it can; this is the fallback) and the terrain height.
+    // For the terrain height: the overlay projects with the matrix of its own frame.
     ProjectionData proj;
 };
 

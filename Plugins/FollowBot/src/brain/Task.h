@@ -3,8 +3,8 @@
 // A task is one exclusive activity (Travel, Stash trip, Pickup, Death, a debug
 // walk) or the default Follow. The Brain ticks the active one; every task gets
 // a BotContext with this tick's World and the movement / input machinery.
-// Decision code reads only World; SDK reads happen in adapters (WorldBuilder,
-// LootScanner, DeathTask / StashTask internals) through `sdk`.
+// Decision code reads only World; SDK reads happen in adapters (WorldBuilder, and
+// through `sdk` LootScanner, SkillEngine, DeathTask and StashTask).
 #pragma once
 
 #include "../config/Settings.h"
@@ -47,14 +47,14 @@ inline const char* TaskStatusName(TaskStatus s) {
 // move the cursor).
 enum class CastClass : uint8_t { Self = 0, Flask, Attack, Movement };
 
-// Reads the decision code asks the WorldBuilder for. Tasks set them every tick
-// they need them; the Brain clears them before each tick.
+// Reads the decision code asks the WorldBuilder for. A task sets them on every tick it
+// needs them: the next tick's Build serves them, then the plugin clears them.
 struct WorldRequests {
     bool inventoryFast = false;     // scan the inventories every ~200 ms (stash, loot)
     bool skills = false;            // EnumerateActiveSkills every 250 ms
     bool selfBuffs = false;         // own buffs every 250 ms
     bool leaderBuffs = false;       // leader buffs every 500 ms
-    bool flasks = false;            // belt flasks / charms
+    bool flasks = false;            // belt flasks / charms every 200 ms
     bool interactablesNow = false;  // refresh interactables on the next tick
     bool groundItems = false;       // ground items every 150 ms (else every 500 ms)
     bool stashSearch = false;       // a stash run looks for its stash: the host's wider scan (StashSearch.h)
@@ -62,7 +62,7 @@ struct WorldRequests {
     void Clear() { *this = WorldRequests{}; }
 };
 
-// Memory shared between tasks and kept across ticks (reset on Start).
+// Memory shared between tasks and kept across ticks. Start resets all but the area and the crossed vanish.
 struct BotMemory {
     uint64_t startedMs = 0;
     // Area tracking.
@@ -73,32 +73,29 @@ struct BotMemory {
     // Deaths.
     int      deathsSession = 0;
     int      deathsMap = 0;           // in the current map (reset when a new map is entered)
-    uint64_t lastDeathMs = 0;
     // Loot: entity id -> blacklisted until (ms). Ids are per area: cleared on area change.
     std::unordered_map<uint32_t, uint64_t> lootBlacklist;
     bool     inventoryFull = false;   // a wanted item found no room
     // Stash.
     bool     manualStashRequested = false;
-    // A stash run left items behind (the tab looked full, or a routed tab could
-    // not be used and the open tab is not used instead): automatic runs pause -
-    // another one would only repeat it (a portal per trip, the leader left each
-    // time) - until a manual run moves items with nothing left behind, the
-    // backpack shrinks below stashBlockedUsedCells, or Start.
+    // A stash run left items behind (the tab looked full, or a routed tab could not be used
+    // and the open tab is not used instead). Automatic runs pause, as another one would only
+    // repeat it (a portal per trip, the leader left each time), until a manual run moves items
+    // and leaves none behind, the backpack shrinks below stashBlockedUsedCells, or Start.
     bool     stashBlocked = false;
     int      stashBlockedUsedCells = 0;
+    uint64_t lastTaskEscMs = 0;       // a task's last Esc (the stash run closing its panel): PanelWatch
+                                      // recognises the game menu it opened
     struct StashTrip {
         bool        active = false;
         uint32_t    originArea = 0;
         std::string originAreaId;
-        Vec2        originGrid;
-        uint64_t    startedMs = 0;
     } trip;
     // Follow.
-    uint64_t leaderIdleSinceMs = 0;   // the leader has not moved since (0 = moving / unknown)
     uint64_t crossedVanishMs = 0;     // the vanish (VanishInfo.atMs) we followed to another part of this same area:
                                       // his last position is on the side we left
     // Requests from tasks to the plugin.
-    bool        stopRequested = false;   // stop the bot (death limit, emergency exit, ...)
+    bool        stopRequested = false;   // stop the bot (death limit, a failed stash run)
     LocText     stopReason;
     LocText     lastError;               // shown for a while (NoteError)
     uint64_t    lastErrorMs = 0;

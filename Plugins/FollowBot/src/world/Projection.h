@@ -4,8 +4,8 @@
 // Render.WorldToScreen refuses off-screen points, but steering toward a target
 // off the screen still needs its direction: this projects with the snapshot's
 // row-major WorldToScreenMatrix itself and only rejects points behind the
-// camera (w < 0.001). Grid points take their Z from the terrain height grid
-// (the old bot used the player's Z for every waypoint: wrong on slopes).
+// camera (w < 0.001). Grid points take their Z from the terrain height grid: the
+// player's Z is wrong on slopes.
 #pragma once
 
 #include "World.h"

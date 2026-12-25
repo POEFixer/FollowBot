@@ -1,7 +1,7 @@
 // Settings.h - the settings aggregate (design §5.14).
 //
 // <plugin dir>/config/settings.json:
-//   { "version": 1, "global": {hotkeys, safety, humanisation, debug},
+//   { "version": 1, "global": {tick_ms, hotkeys, safety, human, debug},
 //     "activeProfile": "Default", "autoSelectByCharacter": true,
 //     "profiles": [ { "name", "character", follow, travel, loot, skills, stash, death } ] }
 //
@@ -116,7 +116,6 @@ struct FollowSettings {
     float formationSpacing = 6.f;
     bool  followInTownHideout = true;
     int   reacquireMs = 8000;         // after our own area change, wait this long for him to appear
-    int   lostHoldMs = 1500;          // keep the last goal this long when he just left sight
     // Movement.
     float lookaheadCells = 14.f;
     int   cursorDistancePx = 180;
@@ -155,7 +154,7 @@ struct Settings {
     std::vector<Profile> profiles{Profile{}};
 };
 
-// Clamping (also applied after every load).
+// Clamping (after every load and every change).
 void Clamp(HotkeySettings& s);
 void Clamp(GlobalSettings& s);
 void Clamp(FollowSettings& s);
@@ -174,9 +173,8 @@ void SettingsFromJson(const json::Json& j, Settings& s);
 
 std::filesystem::path SettingsFilePath(const std::filesystem::path& pluginDir);
 
-// Missing -> defaults (may be written); Unreadable / Corrupt -> defaults and the
-// file is kept (Corrupt also copied to settings.json.corrupt); hold writes with
-// io::SaveGuard.
+// Changes `out` only when it returns Loaded. An Unreadable or Corrupt file is kept (a
+// Corrupt one is also copied to settings.json.corrupt): hold writes with io::SaveGuard.
 io::LoadStatus LoadSettingsFile(const std::filesystem::path& file, Settings& out);
 bool SaveSettingsFile(const std::filesystem::path& file, const Settings& s);
 

@@ -6,15 +6,21 @@
 // BFS distance from each walkable cell to the nearest blocked cell (or the map
 // edge), 1 next to a wall, capped at kMaxClearance; 0 for blocked cells.
 //
+// PartOf numbers the parts of the grid that walking joins. A diagonal step needs
+// both orthogonal cells walkable, so two cells are joined exactly when up / down /
+// left / right steps join them: whether a way exists is one compare, no search.
+//
 // Dynamic state (temporary blocks from stuck recovery, door override cells)
 // lives in NavOverlay, owned by the PathPlanner: the grid itself is immutable
-// and shared as shared_ptr<const NavGrid>.
+// and shared as shared_ptr<const NavGrid>. Only the tests set door cells: an open
+// door the host's grid marks blocked stays blocked for the bot.
 #pragma once
 
 #include "../common/Geometry.h"
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <unordered_set>
 #include <vector>
 
@@ -42,6 +48,10 @@ public:
     bool Walkable(int x, int y) const { return Value(x, y) != 0; }
     uint8_t Clearance(int x, int y) const { return InBounds(x, y) ? m_clear[Index(x, y)] : 0; }
 
+    // The part this cell belongs to (1..), 0 for a blocked cell. The parts are
+    // worked out on the first call (a few ms on a big map); safe from any thread.
+    uint32_t PartOf(int x, int y) const;
+
     // Cell containing a grid position.
     static int CellOf(float v) { return static_cast<int>(std::floor(v)); }
     // Centre of a cell as a grid position.
@@ -50,11 +60,21 @@ public:
 private:
     size_t Index(int x, int y) const { return static_cast<size_t>(y) * static_cast<size_t>(m_w) + static_cast<size_t>(x); }
     void BuildClearance();
+    void BuildParts() const;
 
     int m_w = 0, m_h = 0;
     uint64_t m_gen = 0;
     std::vector<uint8_t> m_cells;   // nibble value per cell
     std::vector<uint8_t> m_clear;   // clearance per cell
+
+    // The walkable cells of each row as runs, left to right.
+    struct Run {
+        uint16_t x0 = 0, x1 = 0;    // both ends included
+        uint32_t part = 0;
+    };
+    mutable std::once_flag        m_partsOnce;
+    mutable std::vector<Run>      m_runs;
+    mutable std::vector<uint32_t> m_rowRuns;   // the first run of row y; one more entry at the end
 };
 
 // Mutable navigation state on top of the immutable grid.
@@ -77,6 +97,7 @@ public:
     // Cells forced walkable (an open door the grid marks blocked).
     void SetDoorCells(const std::vector<std::pair<int, int>>& cells);
     bool IsDoor(int x, int y) const;
+    bool HasDoors() const { return !m_doors.empty(); }
 
     void Clear();
     uint64_t Generation() const { return m_gen; }

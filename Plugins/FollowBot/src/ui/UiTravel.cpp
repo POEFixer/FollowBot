@@ -1,14 +1,11 @@
-// UiTravel.cpp - the Travel tab: following the leader through area
-// transitions, portals and boss arena entrances (design §5.7), with the last
-// vanish and the last failure in its Diagnostics.
+// The Travel tab: following the leader through area transitions, portals and boss arena entrances, with the
+// last vanish and the last failure in its Diagnostics.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
 #include "../common/Clock.h"
 #include "../travel/TravelLogic.h"
 #include "Tabs.h"
-
-#include <cstdio>
 
 using namespace fb;
 using PluginUi::Check;
@@ -23,7 +20,6 @@ void FollowBotPlugin::DrawTabTravel() {
     const char* cells = I18n::Key("unit_cells");
     const char* ms = I18n::Key("unit_ms");
 
-    // --- What to follow ------------------------------------------------------
     PluginUi::BeginCard("##travelWhat");
     Heading(ICON_FA_DOOR_OPEN, I18n::Tr("travel_follow_through"), I18n::Tr("travel_follow_through_help"));
     changed |= Check(I18n::Tr("travel_follow_transitions"), "followTrans", &t.followTransitions,
@@ -38,7 +34,6 @@ void FollowBotPlugin::DrawTabTravel() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Recognising where he went ----------------------------------------------
     PluginUi::BeginCard("##travelWhere");
     Heading(ICON_FA_MAGNIFYING_GLASS_LOCATION, I18n::Tr("travel_where"), I18n::Tr("travel_where_help"));
     {
@@ -53,7 +48,6 @@ void FollowBotPlugin::DrawTabTravel() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Clicking ------------------------------------------------------------------
     PluginUi::BeginCard("##travelClick");
     Heading(ICON_FA_HAND_POINTER, I18n::Tr("travel_clicking"), I18n::Tr("travel_clicking_help"));
     {
@@ -71,7 +65,6 @@ void FollowBotPlugin::DrawTabTravel() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Retries -------------------------------------------------------------------
     PluginUi::BeginCard("##travelRetry");
     Heading(ICON_FA_ROTATE, I18n::Tr("travel_retries"), I18n::Tr("travel_retries_help"));
     {
@@ -87,7 +80,6 @@ void FollowBotPlugin::DrawTabTravel() {
     PluginUi::EndCard();
     ImGui::Spacing();
 
-    // --- Diagnostics -------------------------------------------------------------
     if (PluginUi::BeginDiagnostics(I18n::Tr("travel_diag_tip"), "travelDiag")) {
         const TravelDiag d = TravelTask::Diagnostics();
         if (v) {

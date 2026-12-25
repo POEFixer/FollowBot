@@ -31,7 +31,7 @@ inline void Clamp(DeathSettings& s) {
 inline void ToJson(json::Json& j, const DeathSettings& s) {
     j = json::Json::object();
     j["auto_respawn"] = s.autoRespawn;
-    j["allow_generic_respawn"] = s.respawnElsewhere;   // the key of 1.0.0: off stays the safe choice
+    j["allow_generic_respawn"] = s.respawnElsewhere;   // an old key name, kept: a saved "off" must stay off
     j["dead_confirm_ms"] = s.deadConfirmMs;
     j["respawn_delay_ms"] = s.respawnDelayMs;
     j["respawn_jitter_ms"] = s.respawnJitterMs;

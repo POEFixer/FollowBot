@@ -12,6 +12,7 @@
 #pragma once
 
 #include "../common/JsonUtil.h"
+#include "../common/Strings.h"
 #include "../core/LocText.h"
 
 #include <algorithm>
@@ -40,18 +41,6 @@ enum class CombatMode : uint8_t {
     Count
 };
 
-inline const char* RuleKindName(RuleKind k) {
-    switch (k) {
-        case RuleKind::Attack:     return "Attack";
-        case RuleKind::Self:       return "Self buff";
-        case RuleKind::LeaderBuff: return "Leader buff";
-        case RuleKind::Movement:   return "Movement";
-        case RuleKind::Flask:      return "Flask";
-        case RuleKind::Count:      break;
-    }
-    return "?";
-}
-
 // The target mode's key (lang/en.json): the Skills tab's target list.
 inline const char* TargetModeName(TargetMode t) {
     switch (t) {
@@ -67,36 +56,6 @@ inline const char* TargetModeName(TargetMode t) {
     return Key("common_unknown");
 }
 
-inline const char* CombatWhenName(CombatWhen w) {
-    switch (w) {
-        case CombatWhen::Always:      return "Always";
-        case CombatWhen::InCombat:    return "In combat";
-        case CombatWhen::OutOfCombat: return "Out of combat";
-        case CombatWhen::Count:       break;
-    }
-    return "?";
-}
-
-inline const char* MoveStateName(MoveState m) {
-    switch (m) {
-        case MoveState::Any:        return "Any";
-        case MoveState::Moving:     return "Moving";
-        case MoveState::Stationary: return "Stationary";
-        case MoveState::Count:      break;
-    }
-    return "?";
-}
-
-inline const char* CombatModeName(CombatMode m) {
-    switch (m) {
-        case CombatMode::Passive:    return "Passive";
-        case CombatMode::Assist:     return "Assist";
-        case CombatMode::Aggressive: return "Aggressive";
-        case CombatMode::Count:      break;
-    }
-    return "?";
-}
-
 struct SkillRule {
     bool        enabled = true;
     std::string label = "New rule";
@@ -105,7 +64,7 @@ struct SkillRule {
     TargetMode  target = TargetMode::NearestEnemy;
     std::string skillName;                   // GrantedEffect id; optional readiness gate
     int         minEnemies = 1;
-    float       enemyRadius = 40.f;          // cells around the target (cluster) / us
+    float       enemyRadius = 40.f;          // cells around the target monster, else around us
     int         minRarity = 0;               // 0..3
     float       maxTargetDistance = 50.f;    // cells from us
     bool        requireLos = true;
@@ -168,14 +127,6 @@ struct SkillSettings {
         return v;
     }
 };
-
-// Cuts a UTF-8 string to at most `maxBytes` without splitting a character.
-inline void TruncateUtf8(std::string& s, size_t maxBytes) {
-    if (s.size() <= maxBytes) return;
-    size_t n = maxBytes;
-    while (n > 0 && (static_cast<unsigned char>(s[n]) & 0xC0) == 0x80) --n;
-    s.resize(n);
-}
 
 inline void Clamp(SkillRule& r) {
     TruncateUtf8(r.label, 64);

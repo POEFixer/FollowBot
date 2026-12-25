@@ -1,6 +1,5 @@
-// Overlay.cpp - the world debug overlay and the in-game status window (render
-// thread; drawn only while the game is in front; no game reads beyond one
-// player-filtered snapshot for a fresh camera matrix).
+// The world debug overlay and the in-game status window: render thread, drawn only while the game is in front,
+// no game read beyond one player-filtered snapshot for a fresh camera matrix.
 // FB_TESTS_EXCLUDE: UI (ImGui + PluginSDK); not built into tests/.
 #include "../FollowBotPlugin.h"
 
@@ -9,7 +8,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 using namespace fb;
 
@@ -88,14 +86,17 @@ void FollowBotPlugin::DrawUI() {
     if (!ctx()->Game.IsInGame() || !ctx()->Game.IsForeground() || ctx()->Game.IsMenuVisible()) return;
     m_uiView = LatestView();
     if (!m_uiView) return;
-    if (d.overlay) DrawOverlay();
+    if (d.overlay) {
+        NoteUiDrawn(false);
+        DrawOverlay();
+    }
     if (status) DrawStatusWindow();
 }
 
 void FollowBotPlugin::DrawOverlay() {
     const BotView& v = *m_uiView;
     const DebugSettings& d = m_settings.global.debug;
-    // A fresh camera matrix (the worker's is one tick old and the camera follows the player).
+    // The worker's matrix is one tick old, and the camera follows the player.
     const PluginSDK::Snapshot snap = ctx()->Game.GetSnapshot(PluginSDK::EntityType::Player);
     Painter p{ImGui::GetBackgroundDrawList(), v.proj, snap.Player.WorldZ};
     p.proj.valid = snap.ScreenWidth > 0 && snap.ScreenHeight > 0;
@@ -118,10 +119,6 @@ void FollowBotPlugin::DrawOverlay() {
                 p.dl->AddCircle(s, 12.f, kColLeader, 0, 2.5f);
                 PluginUi::TextOutlined(p.dl, ImVec2(s.x + 14.f, s.y - 8.f), kColLeader, v.leaderName.c_str());
             }
-            if (d.showCircles) {
-                p.Ring(v.leaderGrid, v.followDistance, kColFollow, 1.5f);
-                p.Ring(v.leaderGrid, v.stopDistance, kColStop, 1.0f);
-            }
         } else if (v.leaderDistance >= 0.f) {
             p.Ring(v.leaderLastGrid, 2.5f, kColLast, 2.0f);
             const std::string lbl = v.vanish != VanishKind::None
@@ -129,6 +126,10 @@ void FollowBotPlugin::DrawOverlay() {
                                         : std::string(I18n::Tr("overlay_last_seen"));
             p.Label(v.leaderLastGrid, kColLast, lbl.c_str());
         }
+    }
+    if (d.showCircles && v.leaderConfigured && v.leaderVisible) {
+        p.Ring(v.leaderGrid, v.followDistance, kColFollow, 1.5f);
+        p.Ring(v.leaderGrid, v.stopDistance, kColStop, 1.0f);
     }
     if (d.showRoute && v.leaderRoute.size() >= 2) p.Polyline(v.leaderRoute, kColRoute, 1.0f);
     if (d.showInteractables) {
@@ -180,10 +181,10 @@ void FollowBotPlugin::DrawStatusWindow() {
     if (!v.taskDetail.empty()) lines.push_back(ui::Text(v.taskDetail));
     if (v.leaderConfigured) {
         if (v.leaderVisible)
-            lines.push_back(I18n::TrF("status_leader_cells", {{"name", v.leaderName}, {"cells", Num("%.0f", v.leaderDistance)}}));
+            lines.push_back(I18n::TrF("status_leader_cells", {{"name", ui::LeaderName(v.leaderName)}, {"cells", Num("%.0f", v.leaderDistance)}}));
         else
             lines.push_back(I18n::TrF("status_leader_state",
-                                      {{"name", v.leaderName},
+                                      {{"name", ui::LeaderName(v.leaderName)},
                                        {"state", v.vanish != VanishKind::None ? I18n::Tr(VanishKindName(v.vanish))
                                                                               : I18n::Tr("travel_diag_not_in_sight")}}));
     }

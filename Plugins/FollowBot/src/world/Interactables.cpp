@@ -23,11 +23,10 @@ struct Rule {
     PortalIs     portal = PortalIs::Plain;
 };
 
-// THE classification table (game files: metadata/miscellaneousobjects/*.ot,
-// 2026-10-20 unpack; portal skins: microtransactionportalvariations, 2026-12-17).
-// First match wins; order matters where prefixes overlap. AreaTransition* objects
-// whose name contains "_ArenaPortal" are boss arena entrances (handled in
-// ClassifyInteractable); most arena entrances are plain AreaTransition objects.
+// From the game files metadata/miscellaneousobjects/*.ot (2026-10-20 unpack) and
+// microtransactionportalvariations (2026-12-17). First match wins: order matters where
+// prefixes overlap. Most arena entrances are plain AreaTransition objects; only those
+// with kArenaMarker in the name can be told apart (ClassifyInteractable).
 constexpr Rule kRules[] = {
     {"Metadata/MiscellaneousObjects/AreaTransition", Match::Prefix, InteractKind::AreaTransition},
     {"Metadata/MiscellaneousObjects/MultiplexPortal", Match::Prefix, InteractKind::Portal, PortalIs::Multiplex},
@@ -129,7 +128,7 @@ void InteractableMemory::Update(uint32_t areaCounter, const std::vector<Interact
             m_list.push_back(std::move(copy));
         }
     }
-    // Bounded: drop the oldest remembered (not visible) entries past 512.
+    // Bounded to 512: the remembered (not visible) entries seen first go.
     if (m_list.size() > 512) {
         std::vector<Interactable> kept;
         kept.reserve(m_list.size());

@@ -39,7 +39,7 @@ bool IsAutoSelected(const Settings& s, std::string_view character, int idx) {
 std::string UniqueProfileName(const Settings& s, std::string_view base) {
     std::string b = Trim(base);
     if (b.empty()) b = "Profile";
-    // At most 40 bytes, cut between characters (a Cyrillic or Thai name never ends in half a one).
+    // At most 40 bytes: room for a number within SettingsIo's limit for a profile name (48).
     if (b.size() > 40) {
         TruncateUtf8(b, 40);
         b = Trim(b);

@@ -1,8 +1,5 @@
-// StashDiag.h - what the Stash tab's Diagnostics card shows: the host's stash
-// objects and scan request (written by the WorldBuilder), the last enumerated
-// tabs, the current plan, the run's phase and its last failure (written by
-// StashTask). Worker writes, render thread reads; one mutex, copies only on a
-// change (`seq`), never per frame. Pure: no SDK.
+// What the Stash tab's Diagnostics card shows. The worker writes (WorldBuilder: stash objects, scan flags,
+// backpack cells; StashTask: the rest); the render thread copies it only when `seq` changed. Pure: no SDK.
 #pragma once
 
 #include "../common/Geometry.h"
@@ -38,7 +35,7 @@ struct StashPlanGroupDiag {
     int         items = 0;
 };
 
-// Host stash-object list status (EnumerateStashObjects).
+// StashDiagData::objectsStatus below 0 (EnumerateStashObjects).
 enum : int {
     kStashObjUnsupported = -3,        // host older than 365
     kStashObjNotRequested = -2,       // not asked for in this area (stopped, or not in town / hideout)
@@ -91,7 +88,6 @@ public:
         out = m_data;
         return true;
     }
-    uint64_t Seq() const { return m_seqAtomic.load(std::memory_order_acquire); }
 
     static void AddWarning(StashDiagData& d, LocText w) {
         if (!d.warnings.empty() && d.warnings.back() == w) return;

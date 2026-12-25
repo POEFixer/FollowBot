@@ -1,13 +1,14 @@
 // DeathTask.h - detect death and respawn through the death screen
 // (design §5.8). Exclusive task; preempts everything (Brain step 2).
 //
-// Contract (the Brain relies on it):
+// The Brain relies on:
 //  - WantsToStart: w.self.dead (HP 0 with max HP > 0) for >= deadConfirmMs.
 //    Every call also feeds the death tracker: a confirmed death that ends
 //    while the task is not running (you or a party member respawned it, or a
 //    hold aborted the task) is still counted, once.
-//  - Start: release input; schedule the first click after respawnDelayMs +
-//    0..respawnJitterMs (a resumed death retries after retryIntervalMs).
+//  - Start: release input; schedule the first try after respawnDelayMs +
+//    0..respawnJitterMs. A death whose screen was already looked at goes on after
+//    retryIntervalMs instead.
 //  - Tick: find the visible "death_screen" (host 365+: Ui.FindElements by control
 //    name) and its one "respawn_button". The button's text says where it leads:
 //    in town / the hideout only with respawnElsewhere; greyed (party members can
@@ -19,12 +20,11 @@
 //    Alive again -> count the death (mem.deathsSession; deaths in a map also
 //    mem.deathsMap), clear position-dependent blacklists, Done. maxDeathsPerMap /
 //    maxDeathsPerSession reached -> mem.RequestStop(reason). Without the host
-//    functions or with autoRespawn off: hold with "Dead - respawn manually"
-//    (Running) and log the reason once.
+//    functions or with autoRespawn off: stay Running with "respawn manually" and
+//    log the reason once.
 //  - KeepThroughHold: Loading and PanelUnknown (a respawn in town / hideout
 //    loads a new area and restarts the inventory listing) and ForeignPanel (it
 //    holds only a living character: the death is counted once the hold ends).
-//  - AllowsCasts: none.
 #pragma once
 
 #include "../brain/Task.h"
@@ -69,7 +69,8 @@ private:
     bool        m_inMap = false;
     std::string m_areaId;
     uint64_t    m_nextTryMs = 0;
-    int         m_tries = 0;            // looks at the death screen in a row (each may click)
+    bool        m_looked = false;       // the respawn delay of this death is over: looked at the death screen
+    int         m_tries = 0;            // tries in a row, one per look at the screen; a click put off or cut off gives its try back
     int         m_clicks = 0;
     uint64_t    m_lastClickMs = 0;
     int         m_confirms = 0;         // answers to a window of the game since the last click

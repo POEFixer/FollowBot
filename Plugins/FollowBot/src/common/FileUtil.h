@@ -1,16 +1,10 @@
-// FileUtil.h - exception-free file helpers (the PickMyLoot / AutoMyAim pattern).
-//
-// - Every path is a std::filesystem::path, so a Unicode user folder works.
-// - WriteTextFileAtomic writes "<name>.tmp" and swaps it in with
-//   MoveFileExW(REPLACE_EXISTING | WRITE_THROUGH): a crash mid-write keeps the
-//   previous file.
-// - ReadTextFileChecked tells a missing file from one that exists but cannot be
-//   read; KeepCorruptCopy and SaveGuard keep a settings file that could not be
-//   read or parsed from being replaced by the defaults.
+// FileUtil.h - file helpers that report failure in their result. Every path is a
+// std::filesystem::path, so a Unicode user folder works.
 #pragma once
 
 #include <Windows.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -18,7 +12,7 @@
 
 namespace fb::io {
 
-enum class ReadStatus { Ok, Missing, Unreadable };
+enum class ReadStatus { Ok, Missing, Unreadable };   // Unreadable: it exists, but cannot be read (or is over 16 MB)
 
 inline ReadStatus ReadTextFileChecked(const std::filesystem::path& path, std::string& out) {
     out.clear();
@@ -58,6 +52,14 @@ inline bool KeepCorruptCopy(const std::filesystem::path& path) {
     return ::CopyFileW(path.c_str(), copy.c_str(), FALSE) != FALSE;
 }
 
+// Renames a file that cannot be read to "<name>.unreadable" (an older one is replaced),
+// so its place is free for a new one. False while another program holds it.
+inline bool MoveAside(const std::filesystem::path& path) {
+    std::filesystem::path aside = path;
+    aside += L".unreadable";
+    return ::MoveFileExW(path.c_str(), aside.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
+
 enum class LoadStatus {
     Missing,     // no file yet: the defaults are used and may be written
     Loaded,      // read and parsed (a single bad field falls back on its own)
@@ -66,26 +68,58 @@ enum class LoadStatus {
 };
 
 // Write gate for a settings file: after an Unreadable or Corrupt load the plugin
-// runs on the defaults but never writes them over the user's file (the host
-// saves every plugin every minute, on disable and on exit) until the user
-// changes a setting in this session. An Unreadable file is retried meanwhile.
+// runs on the defaults and must not write them over the user's file, though the host
+// saves every plugin every minute, on disable and on exit.
+//  - Corrupt (a copy was kept): until the user changes a setting in this session.
+//  - Unreadable (the file may be fine and only held by another program): it is read
+//    again until that works; a change does not release it. Only when there is one to save
+//    and several tries failed is the file moved aside (MoveAside) and a new one written.
+// Also when to try again after a read or a write that failed, so nobody does it every frame.
 class SaveGuard {
 public:
-    void OnLoad(LoadStatus s) {
+    static constexpr uint64_t kReadAgainMs = 1000;
+    static constexpr uint64_t kWriteAgainMs = 2000;
+    static constexpr int      kReadsBeforeAside = 5;
+
+    void OnLoad(LoadStatus s, uint64_t now) {
         m_reason = s;
         m_hold = s == LoadStatus::Unreadable || s == LoadStatus::Corrupt;
+        m_failedReads = s == LoadStatus::Unreadable ? m_failedReads + 1 : 0;
+        m_nextTryMs = s == LoadStatus::Unreadable ? now + kReadAgainMs : 0;
     }
-    void OnUserChange() { m_hold = false; }
+    void OnUserChange() {
+        if (m_reason == LoadStatus::Corrupt) m_hold = false;
+        if (!m_hold) m_nextTryMs = 0;   // a new change is saved at once
+    }
+    // The unreadable file was moved aside: its place is free.
+    void OnMovedAside() { OnLoad(LoadStatus::Missing, 0); }
+    // The result of a write; true when it differs from the last one (worth a log line).
+    bool OnWrite(bool ok, uint64_t now) {
+        const bool news = m_writeFailed == ok;
+        m_writeFailed = !ok;
+        m_nextTryMs = ok ? 0 : now + kWriteAgainMs;
+        return news;
+    }
+
     bool MayWrite() const { return !m_hold; }
     bool Holding() const { return m_hold; }
     LoadStatus Reason() const { return m_reason; }
     bool ShouldRetryLoad() const { return m_hold && m_reason == LoadStatus::Unreadable; }
+    // It could not be read for a while: a change to save may take its place (MoveAside).
+    bool MayMoveAside() const { return ShouldRetryLoad() && m_failedReads >= kReadsBeforeAside; }
+    bool WriteFailed() const { return m_writeFailed; }
+    // The next read or write of the file is due (a caller that runs every frame asks first).
+    bool TryDue(uint64_t now) const { return now >= m_nextTryMs; }
 
 private:
     LoadStatus m_reason = LoadStatus::Missing;
-    bool m_hold = false;
+    bool       m_hold = false;
+    int        m_failedReads = 0;       // in a row
+    bool       m_writeFailed = false;   // the last write failed
+    uint64_t   m_nextTryMs = 0;
 };
 
+// Writes "<name>.tmp" and swaps it in: a crash in the middle keeps the previous file.
 inline bool WriteTextFileAtomic(const std::filesystem::path& path, const std::string& text) {
     std::error_code ec;
     if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
