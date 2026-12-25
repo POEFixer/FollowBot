@@ -42,7 +42,7 @@ decision log (Debug tab) says "The Move key does not move the character" when st
 - **Hold to take over** (not set by default): while you hold it the bot stands still; it resumes shortly after
   you let go.
 - Just playing works too: your own mouse or keyboard input in the game pauses the bot for 1.5 s (Death & Safety
-  tab).
+  tab). While you hold a mouse button or a key, the bot stays paused, also when you held it before Start.
 - The bot holds (and says why in the status window) whenever the game is loading, its menu is open, another
   window or the POEFixer menu is in front, POEFixer's own automation runs, or a panel it did not open is visible:
   the inventory, a stash or shop, the Atlas or world map, the passive tree, an exchange or crafting window, a chest
@@ -117,7 +117,8 @@ it arrived. If the bot dies there and comes back to life before them, it takes t
 - **Another object within** (25 cells) - where a replacement of the same kind may stand when his is gone.
 - **Click from** (6 cells), **Hover before click** (120 ms), **Hold the click** (50 ms), **Extra hovers** (2),
   **Aim height** (0.5) - how the object is clicked.
-- **Wait for the area change** (6 s), **Tries** (3), **Look for the object** (4 s) - retries and waiting.
+- **Wait for the area change** (6 s), **Tries** (3), **Look for the object** (4 s) - retries and waiting. Touching
+  the mouse or keyboard before the click uses up no try. Stop and Start tries a failed portal or transition again.
 - **Walk to his last position after a failed travel** - on: walk there and wait; off: stay where it failed
   until he shows up.
 
@@ -140,8 +141,8 @@ newer; on older versions the bot holds still with "Dead - respawn manually".
 - **Stop after deaths in a map** (3; 0 = never; deaths outside maps do not count here), **Stop after deaths
   in total** (0 = never), **Dead after** (300 ms of zero life).
 
-In a party the game may not let you respawn while others can still revive you: the button is greyed, and the bot
-waits (a button that offers a respawn but stays greyed is tried every 15 seconds). A question of the game that would affect the whole party is left for you to answer.
+In a party the game may not let you respawn while others can still revive you, or until the map owner respawns the
+party: the button is greyed, and the bot waits (a button that offers a respawn but stays greyed is tried every 15 seconds). A question of the game that would affect the whole party is left for you to answer.
 
 ## Debug tools for game patches
 
@@ -288,7 +289,7 @@ then enable it. Select a rule to edit it:
   below; **Buffs**: only while you lack a buff, only while you have a buff (with at least N
   stacks), only while the leader lacks a buff; **Distance to the leader**: at least / at most.
 - **Flask** (Flask kind) - belt slot (Flask 1-2, or not checked): the slot must hold
-  enough charges for one use; *Skip while its effect is running*. Charms have no key, the game
+  enough charges for one use; *Skip while its effect is running* (needs POEFixer 426 or newer). Charms have no key, the game
   uses them by itself: a rule saved for a charm slot never fires.
 
 ### Diagnostics
@@ -317,7 +318,7 @@ Empties the backpack into your **own stash** or the **guild stash**: the bot wal
 **Settings**
 - *Stash items*: master switch. *Stash*: own or guild stash.
 - *Stash at*, *Leader stands still*, *Trip at*, *No enemy within*, *Portal key* (bind the game's portal skill to it; same key as on the General tab), *Wait for the portal*, *Look for it within*, *After a failure wait*.
-- **Tabs**: routes "category -> tab name" (your own tab names, any case), a *Default tab* for everything else (empty = whatever tab is open), and *Use the open tab when a tab cannot be used* (off: items for a missing tab stay in the backpack).
+- **Tabs**: routes "category -> tab name" (your own tab names, any case), a *Default tab* for everything else (empty = the tab that was open when the bot opened the stash), and *Use the open tab when a tab cannot be used* (on: items for a missing tab go into that open tab; off: items for a missing tab stay in the backpack).
 - **What stays in the backpack**: a 12x5 grid of protected cells (click or drag; a dot shows where items are now; *Protect what is there now* marks every occupied cell), kept categories, and kept names (one per line; an item stays when its base name, unique name or metadata path contains one; base names in your client's language, names of unique items in English; the random name of a magic or rare item does not count). Quest items always stay.
 - **Timing**: click gaps for the own and guild stash (the guild stash is slower: each deposit waits for the server), wait for an item to move, waits per item, skips in a row = full, wait for the panel, clicks on the stash, stand this far away, wait after a tab click, hover on the stash before clicking.
 
@@ -326,7 +327,7 @@ Empties the backpack into your **own stash** or the **guild stash**: the bot wal
 - Use a slower click gap for the guild stash if items are skipped there.
 - Tab switching and finding stashes the game hides from the entity list need POEFixer 365 or newer; on older versions everything goes into the open tab and only visible stashes are used.
 - Before the first and after the last item of a run the bot looks at the cursor. If an item is on it, the bot stops (a click could drop it): put the item down, close the panel and start again. If the cursor cannot be read before the first item, nothing is stashed.
-- You can step in while it stashes. When it goes on, it looks at the cursor again and reads the backpack anew: an item you hold stops it, and an item you moved to a protected cell stays.
+- You can step in while it stashes, or press Pause: the run goes on afterwards. If another window is open by then, the run ends there and the bot clicks nothing in it. When it goes on, it looks at the cursor again and reads the backpack anew: an item you hold stops it, and an item you moved to a protected cell stays.
 - When a tab is full (or a tab of your routes cannot be used and *Use the open tab* is off), automatic stashing pauses: make room in the stash, then press Stash now (or empty the backpack yourself, or press Stop and Start).
 - The Diagnostics card shows what the bot sees: host support, known stash objects, the last tab list (name, selected, on screen), the current plan, the run's state, the last failure and warnings.
 
