@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.9
+
+- Portals: the bot no longer believes it is through when its click missed the portal. Only a change of the area counts, and without one it tries again.
+- Portals, stairs, loot and stash: the bot clicks once the character has stood still for a moment, so the click lands on the object and not beside it.
+- With the camera zoomed far out, the bot no longer runs past the place it walks to.
+- The decision log says whether the game had highlighted the portal at the click, and from where to where the character moved during it.
+
 ## 1.0.8
 
 - Loot: an item behind a wall no longer makes the bot run back and forth without end, and one item it cannot reach no longer makes it skip the others.

@@ -2,7 +2,6 @@
 #include "WorldClick.h"
 
 #include "../common/BotLog.h"
-#include "../input/Actuator.h"
 #include "../move/Mover.h"
 #include "../move/StuckRecovery.h"
 #include "../nav/PathPlanner.h"
@@ -12,12 +11,23 @@
 
 namespace fb {
 
+namespace {
+constexpr float    kStepCells = 0.3f;      // farther from where he stands = a step
+constexpr uint64_t kStandMs = 150;         // longer than a slow game takes between two positions
+constexpr uint64_t kSettleMaxMs = 2000;    // still not standing: approach again
+constexpr uint64_t kMovingFlagMaxMs = 600; // a patch can give the flag another meaning: it only delays
+constexpr uint32_t kMovingFlag = 0x80;     // set in every walking action (Actor action flags)
+constexpr uint64_t kHoldGapMs = 400;       // a longer gap between ticks = a hold
+}  // namespace
+
 void WorldClick::Start(const WorldClickTarget& target, const WorldClickParams& params, uint64_t now) {
     m_target = target;
     m_params = params;
     m_phase = Phase::Approach;
     m_startMs = m_lastTickMs = now;
-    m_settleMs = 0;
+    m_settleMs = m_stillMs = 0;
+    m_note = WorldClickNote{};
+    m_checked = false;
     m_fail = "";
 }
 
@@ -43,7 +53,12 @@ WorldClickStatus WorldClick::Tick(BotContext& ctx) {
     if (Active() && !w.self.HasPosition()) {   // not read this tick: no place to walk or click from
         ctx.mover.Stop(ctx.act);
         ctx.stuck.NoteIdle(w, ctx.now);
+        m_stillMs = ctx.now;
         return WorldClickStatus::Running;
+    }
+    if (m_phase == Phase::Approach || m_phase == Phase::Settle) {
+        if (ctx.now > m_lastTickMs + kHoldGapMs) m_startMs += ctx.now - m_lastTickMs;
+        m_lastTickMs = ctx.now;
     }
     switch (m_phase) {
         case Phase::Idle:
@@ -53,9 +68,6 @@ WorldClickStatus WorldClick::Tick(BotContext& ctx) {
         case Phase::Failed:
             return WorldClickStatus::Failed;
         case Phase::Approach: {
-            constexpr uint64_t kHoldGapMs = 400;   // a longer gap between ticks = a hold
-            if (ctx.now > m_lastTickMs + kHoldGapMs) m_startMs += ctx.now - m_lastTickMs;
-            m_lastTickMs = ctx.now;
             if (ctx.now - m_startMs > static_cast<uint64_t>(m_params.approachTimeoutMs))
                 return Fail(ctx, Key("click_fail_timeout"));
             const float dist = Dist(w.self.grid, m_target.grid);
@@ -65,8 +77,8 @@ WorldClickStatus WorldClick::Tick(BotContext& ctx) {
                 ctx.mover.Stop(ctx.act);
                 ctx.stuck.NoteIdle(w, ctx.now);
                 m_phase = Phase::Settle;
-                m_settleMs = ctx.now;
-                m_settlePos = w.self.grid;
+                m_settleMs = m_stillMs = ctx.now;
+                m_stillPos = w.self.grid;
                 return WorldClickStatus::Running;
             }
             if (ctx.cursorBusy) {
@@ -88,10 +100,16 @@ WorldClickStatus WorldClick::Tick(BotContext& ctx) {
             return WorldClickStatus::Running;
         }
         case Phase::Settle: {
-            // Wait until the character stands still (or 250 ms).
-            const bool still = Dist(w.self.grid, m_settlePos) < 0.3f && ctx.now - m_settleMs >= 60;
-            m_settlePos = w.self.grid;
-            if (!still && ctx.now - m_settleMs < 250) return WorldClickStatus::Running;
+            if (Dist(w.self.grid, m_stillPos) >= kStepCells) {
+                m_stillPos = w.self.grid;
+                m_stillMs = ctx.now;
+            }
+            const uint64_t stands = ctx.now - m_stillMs;
+            if (stands < kStandMs) {
+                if (ctx.now - m_settleMs >= kSettleMaxMs) m_phase = Phase::Approach;
+                return WorldClickStatus::Running;
+            }
+            if ((w.self.actionFlags & kMovingFlag) != 0 && stands < kMovingFlagMaxMs) return WorldClickStatus::Running;
             if (Dist(w.self.grid, m_target.grid) > m_params.interactRange + 3.f) {
                 // Slid away (pushed, or the object moved): approach again.
                 m_phase = Phase::Approach;
@@ -117,8 +135,9 @@ WorldClickStatus WorldClick::Tick(BotContext& ctx) {
                 const auto hook = ctx.hooks.isTargeted;
                 verify = [hook, addr] { return hook(addr); };
             }
+            m_checked = verify != nullptr;
             const ActResult r = ctx.act.WorldClick(screen, m_params.dwellMs, m_params.holdMs, m_params.button, verify,
-                                                   m_params.reHovers);
+                                                   m_params.reHovers, &m_note);
             if (r == ActResult::Ok) {
                 m_phase = Phase::Done;
                 ctx.log.Add(LogCat::Task, TrF("log_clicked_object", {{"id", Num("%u", m_target.id)},

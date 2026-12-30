@@ -4,8 +4,10 @@
 //  - Lookahead = the farthest path point within lookaheadCells (along the path)
 //    that is in line of sight from the player.
 //  - Cursor = player screen point + direction x cursorDistancePx (nearer when the
-//    goal is), clamped into the safe rect (never onto the HUD / flask bar). A fixed
-//    distance, not the waypoint itself: one next to the feet gives no direction.
+//    end of the path is, in a straight line: down to 70 px or 5 cells, whichever is
+//    shorter on the screen), clamped into the safe rect (never onto the HUD / flask
+//    bar). A fixed distance, not the waypoint itself: one next to the feet gives no
+//    direction.
 //    Re-aimed when it would move more than reaimPx, or every reaimMs + jitter.
 //  - Activation click: after the game regains focus or after a zone-in, one
 //    click 40 px below the feet before holding the move key (PoE swallows held
@@ -130,7 +132,7 @@ public:
     static bool StraightAhead(const std::vector<Vec2>& path, const Vec2& player, float cells, float maxTurnRad);
 
 private:
-    MoveStatus AimAndHold(const World& w, const Vec2& lookaheadGrid, bool isGoal, Actuator& act, uint64_t now);
+    MoveStatus AimAndHold(const World& w, const Vec2& lookaheadGrid, const Vec2& endGrid, Actuator& act, uint64_t now);
     void UpdateSprint(const World& w, const std::vector<Vec2>& path, const Vec2& goal, Actuator& act, uint64_t now);
     void ReleaseSprint(Actuator& act, uint64_t now);
     int  MoveVk() const { return m_p.clickToMove ? VK_LBUTTON : m_p.moveKey; }

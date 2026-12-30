@@ -196,7 +196,8 @@ ActResult Actuator::UiClick(const Vec2& client, int vk, bool jitter) {
 }
 
 ActResult Actuator::WorldClick(const Vec2& client, int dwellMs, int holdMs, int vk,
-                               const std::function<bool()>& verifyHover, int reHovers) {
+                               const std::function<bool()>& verifyHover, int reHovers, WorldClickNote* note) {
+    if (note) *note = WorldClickNote{};
     if (!win::IsMouseVk(vk)) return ActResult::Refused;
     if (!CanAct()) return Abort(Key("input_world_click"));
     const Vec2 target = client + ClickJitter();
@@ -214,14 +215,16 @@ ActResult Actuator::WorldClick(const Vec2& client, int dwellMs, int holdMs, int 
     if (r != ActResult::Ok) return r;
     if (!SleepCancellable(dwellMs)) return Abort(Key("input_hover_dwell"));
     Vec2 at = target;
-    if (verifyHover && !verifyHover()) {
+    bool hovered = verifyHover && verifyHover();
+    if (verifyHover && !hovered) {
         static const Vec2 kOffsets[] = {{0.f, -6.f}, {5.f, 3.f}, {-5.f, 3.f}, {0.f, 6.f}};
         for (int i = 0; i < reHovers && i < 4; ++i) {
             at = client + kOffsets[i];
             r = MoveCursor(at);
             if (r != ActResult::Ok) return r;
             if (!SleepCancellable((std::max)(30, dwellMs / 2))) return Abort(Key("input_re_hover"));
-            if (verifyHover()) break;
+            hovered = verifyHover();
+            if (hovered) break;
         }
         // Not confirmed after the re-hovers: press anyway (the hover flag is not
         // set for every object kind).
@@ -230,6 +233,7 @@ ActResult Actuator::WorldClick(const Vec2& client, int dwellMs, int holdMs, int 
     if (r != ActResult::Ok) return r;
     const POINT p = ToPoint(at);
     if (!Press(vk, &p)) return ActResult::Refused;
+    if (note) *note = {true, hovered};
     const bool held = SleepCancellable(holdMs);
     Release(vk, &p);
     MarkGate();

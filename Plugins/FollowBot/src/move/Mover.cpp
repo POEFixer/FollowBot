@@ -12,6 +12,10 @@ namespace {
 // After a dodge, a sprint or an activation click the character may still be on
 // its way from that: its steps say nothing about the Move key.
 constexpr uint64_t kOtherMoveMs = 1000;
+// The cursor's smallest distance near the end of the way: the shorter of the two. Zoomed far out, a distance in
+// pixels alone lies many cells beyond it.
+constexpr float kNearCursorPx = 70.f;
+constexpr float kNearCursorCells = 5.f;
 }  // namespace
 
 void MoveKeyProof::Observe(uint64_t now, const Vec2& pos, bool held, bool alone) {
@@ -144,7 +148,7 @@ ActResult Mover::Dodge(const World& w, const Vec2& dirGrid, Actuator& act) {
     return act.TapKey(vk, 40);
 }
 
-MoveStatus Mover::AimAndHold(const World& w, const Vec2& lookaheadGrid, bool isGoal, Actuator& act, uint64_t now) {
+MoveStatus Mover::AimAndHold(const World& w, const Vec2& lookaheadGrid, const Vec2& endGrid, Actuator& act, uint64_t now) {
     if (MoveVk() <= 0) return MoveStatus::NoKey;
     if (!w.self.HasPosition()) {   // not read this tick: no place to steer from
         Stop(act);
@@ -170,11 +174,14 @@ MoveStatus Mover::AimAndHold(const World& w, const Vec2& lookaheadGrid, bool isG
     m_lookahead = lookaheadGrid;
     const SafeRect safe = MakeSafeRect(w.proj.screenW, w.proj.screenH);
 
+    // Never farther than the end of the way, also while the lookahead is still short of it: a caller may stop
+    // anywhere, and the character may walk on to the cursor.
     float distPx = static_cast<float>(m_p.cursorDistancePx);
-    if (isGoal) {
-        // Close to the final point: do not throw the cursor far past it.
-        const float toTarget = Dist(playerScreen, targetScreen);
-        distPx = std::clamp(toTarget, (std::min)(70.f, distPx), distPx);
+    const float cells = Dist(w.self.grid, lookaheadGrid);
+    if (cells > 0.01f) {
+        const float pxPerCell = Dist(playerScreen, targetScreen) / cells;
+        const float nearest = (std::min)({kNearCursorPx, distPx, kNearCursorCells * pxPerCell});
+        distPx = std::clamp(Dist(w.self.grid, endGrid) * pxPerCell, nearest, distPx);
     }
     const Vec2 cursor = CursorToward(playerScreen, targetScreen, distPx, safe);
 
@@ -243,8 +250,7 @@ MoveStatus Mover::Steer(const World& w, const std::vector<Vec2>& path, const Vec
     std::function<bool(const Vec2&, const Vec2&)> los;
     if (planner && planner->Grid()) los = [planner](const Vec2& a, const Vec2& b) { return planner->LineOfSight(a, b, 1); };
     const Vec2 look = PickLookahead(path, w.self.grid, m_p.lookaheadCells, los);
-    const bool isGoal = Dist(look, path.back()) < 0.5f;
-    const MoveStatus st = AimAndHold(w, look, isGoal, act, now);
+    const MoveStatus st = AimAndHold(w, look, path.back(), act, now);
     if (st == MoveStatus::Moving) UpdateSprint(w, path, goal, act, now);
     else if (st != MoveStatus::Activating) ReleaseSprint(act, now);
     return st;
@@ -252,7 +258,7 @@ MoveStatus Mover::Steer(const World& w, const std::vector<Vec2>& path, const Vec
 
 MoveStatus Mover::SteerToward(const World& w, const Vec2& target, Actuator& act, uint64_t now) {
     ReleaseSprint(act, now);
-    return AimAndHold(w, target, true, act, now);
+    return AimAndHold(w, target, target, act, now);
 }
 
 }  // namespace fb

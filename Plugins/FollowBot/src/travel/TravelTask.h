@@ -26,7 +26,8 @@
 //    the very transition he used is taken.
 //  - Tick: WorldClick (approach to interactRange, dwell hover, press) -> wait
 //    up to areaChangeTimeoutMs for OUR area counter to change, or for our own
-//    position to jump (stairs, a lift: the area stays the same) -> Done. Neither
+//    position to jump (stairs, a lift: the area stays the same; a portal always
+//    leads to another area, so there a jump is only logged) -> Done. Neither
 //    -> re-approach with a slightly different aim and retry (maxAttempts). A
 //    click cut off by your own input is repeated and uses up no try. Taken
 //    through while the bot was held: noticed when the hold ends.
@@ -51,6 +52,7 @@
 #include "TravelLogic.h"
 #include "WorldClick.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -117,7 +119,12 @@ private:
     travel::Route RouteToLeader(const BotContext& ctx) const;
     bool LeaderCutOff(const BotContext& ctx) const { return RouteToLeader(ctx) == travel::Route::No; }
     bool TookAnotherWay(const BotContext& ctx) const;
-    bool SelfJumped(const BotContext& ctx);
+    // How our own position changed between two looks (gapMs apart).
+    struct SelfJump {
+        Vec2     from, to;
+        uint64_t gapMs = 0;
+    };
+    std::optional<SelfJump> SelfJumped(const BotContext& ctx);
     bool CrossedOver(BotContext& ctx);
     bool LedOutBefore(const World& w, const Vec2& object) const;
     void NoteLedOut();
@@ -167,7 +174,8 @@ private:
     bool         m_haveSelf = false;
     Vec2         m_selfGrid;
     uint64_t     m_selfMs = 0;
-    bool         m_pressed = false;         // the click is on its way or done
+    bool         m_pressed = false;         // the button went down: from now on it may take us through
+    bool         m_jumpLogged = false;      // a jump next to a portal, once per press
     bool         m_interrupted = false;     // stopped (Abort) in that state: look once where we stand
     bool         m_crossed = false;         // it moved us inside this area
     // Progress.

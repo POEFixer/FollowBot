@@ -85,15 +85,16 @@ clicks, bot tick).
 **Debug** - the world overlay (path, look-ahead, cursor target, leader and route, circles, objects, loot targets,
 combat radius, stuck marks), the in-game status window, tools (entity dump, UI dump, death-screen test, walk to
 the nearest stash / guild stash / portal / transition / checkpoint / waypoint, with or without clicking it), the
-decision log (filter, copy, optional file) and live skills and buffs to copy names from.
+decision log (filter, copy, optional file) and live skills and buffs to copy names from. In the log the newest line is
+at the top, and the number in front of a line says how many seconds ago it was.
 
 ## Travel: following the leader out of the area
 
 When the leader disappears right next to an area transition, a portal or a boss arena entrance, Follow Bot
 walks to that object and takes it too, then picks him up again in the new area. It never clicks anything
 before he has gone through. If the object he used is gone or closed, it uses another one of the same kind
-nearby (for example another map device portal). After a click it waits for its own area to change; if
-nothing happens it walks up again and retries with a slightly different aim. Waypoint and checkpoint warps
+nearby (for example another map device portal). It clicks once the character has stood still for a moment, and
+then waits for its own area to change; if nothing happens it walks up again and retries with a slightly different aim. Waypoint and checkpoint warps
 cannot be followed: the bot walks to where he vanished and says so.
 
 Stairs, lifts and many arena entrances lead to another part of the same area. The bot takes them after him too.
@@ -117,6 +118,12 @@ it arrived. If the bot dies there and comes back to life before them, it takes t
   the mouse or keyboard before the click uses up no try. Stop and Start tries a failed portal or transition again.
 - **Walk to his last position after a failed travel** - on: walk there and wait; off: stay where it failed
   until he shows up.
+
+**It misses the portal:** a missed portal is tried again by itself after **Wait for the area change**, up to **Tries**
+times. If it keeps missing, zoom the camera of the bot's game closer: zoomed far out, the portal is small on the screen.
+Leave **Hover before click** at 120 ms: a longer time does not help. Versions before 1.0.9 could take a miss for an
+arrival and stand beside the portal. When all tries are used up, stop and start the bot (F8 twice): it then tries that
+portal again. If it still misses, copy the decision log on the Debug tab right after it and send it to support.
 
 The tab's Diagnostics show the last vanish, the object chosen, the attempts and the last failure reason.
 

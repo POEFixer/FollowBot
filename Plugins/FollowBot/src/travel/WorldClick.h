@@ -4,19 +4,22 @@
 //
 // Phases, one per tick or so:
 //   Approach  plan + steer until within interactRange (stuck recovery on);
-//   Settle    move key released, wait until the character stands (<= 250 ms);
+//   Settle    move key released, wait until the character has stood for 150 ms: a step during
+//             the hover moves the object away from the cursor. The game's moving flag may only
+//             delay the click, to 600 ms of standing. Not standing after 2 s: Approach again;
 //   Click     project the object (z + modelHeight x heightFactor for tall
 //             objects, or `screenOffsetY` px up for ground items), hover with a
 //             dwell, read Targetable.IsTargetedByPlayer (up to reHovers small
 //             re-hovers when false, then press anyway), press-hold. The click
 //             itself blocks the worker for dwell + hold (~200 ms, cancellable).
-// The approach timeout counts walking time only: a gap between two ticks is a hold
+// The approach timeout counts walking and settling: a gap between two ticks is a hold
 // (another window, the menu, your own input) and moves it.
 // The caller re-resolves the target every tick (UpdateTarget) and decides what
 // "success" means afterwards (area change, item gone, panel open).
 #pragma once
 
 #include "../brain/Task.h"
+#include "../input/Actuator.h"
 
 #include <Windows.h>
 
@@ -61,6 +64,13 @@ public:
     // It failed because input was cut off (your own mouse or keys, another window in front, a
     // pause): that says nothing about the object, so it uses up no try.
     bool CutOff() const;
+    // The button went down in this click (also when it was cut off in the hold).
+    bool Pressed() const { return m_note.pressed; }
+    // Whether the game had marked the object under the cursor at the press (no Targetable: not checked).
+    enum class Highlight : uint8_t { NotChecked = 0, No, Yes };
+    Highlight Highlighted() const {
+        return !m_checked ? Highlight::NotChecked : m_note.hovered ? Highlight::Yes : Highlight::No;
+    }
     const WorldClickTarget& Target() const { return m_target; }
 
 private:
@@ -72,7 +82,10 @@ private:
     uint64_t m_startMs = 0;
     uint64_t m_lastTickMs = 0;
     uint64_t m_settleMs = 0;
-    Vec2     m_settlePos;
+    Vec2     m_stillPos;         // where the character stands, and since when
+    uint64_t m_stillMs = 0;
+    WorldClickNote m_note;
+    bool     m_checked = false;  // the click had a hover check
     const char* m_fail = "";
 };
 

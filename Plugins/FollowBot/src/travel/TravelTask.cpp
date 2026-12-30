@@ -59,6 +59,15 @@ const char* ObjectWord(InteractKind k) {
     }
 }
 
+const char* HighlightWord(WorldClick::Highlight h) {
+    switch (h) {
+        case WorldClick::Highlight::Yes:        return Key("travel_highlight_yes");
+        case WorldClick::Highlight::No:         return Key("travel_highlight_no");
+        case WorldClick::Highlight::NotChecked: break;
+    }
+    return Key("travel_highlight_unchecked");
+}
+
 // Appends `j`; an earlier entry of the same object goes.
 void AddCrossing(std::vector<LeaderJump>& list, const LeaderJump& j) {
     std::erase_if(list, [&](const LeaderJump& o) { return o.interactableId == j.interactableId; });
@@ -342,7 +351,7 @@ void TravelTask::NoteCrossing(const BotContext& ctx) {
         m_again.clear();
         m_crossingsArea = w.gate.areaCounter;
     }
-    if (m_targetKind == InteractKind::Portal || m_targetId == 0) return;
+    if (m_targetId == 0) return;
     LeaderJump j;
     j.atMs = m_vanishAtMs;
     j.interactableId = m_targetId;
@@ -383,10 +392,10 @@ void TravelTask::NoteLedOut() {
     m_ledOutGrid = m_anchor;
 }
 
-// Whether our own position jumped since the last look.
-bool TravelTask::SelfJumped(const BotContext& ctx) {
+// The jump of our own position since the last look, if it made one.
+std::optional<TravelTask::SelfJump> TravelTask::SelfJumped(const BotContext& ctx) {
     const World& w = ctx.w;
-    if (!w.self.HasPosition()) return false;
+    if (!w.self.HasPosition()) return std::nullopt;
     const uint64_t gapMs = ctx.now - m_selfMs;
     bool jumped = m_haveSelf && PositionJumped(m_selfGrid, w.self.grid, gapMs);
     // After a longer hold a walk could explain the distance as well: the ground decides. No way leads back to the
@@ -395,15 +404,33 @@ bool TravelTask::SelfJumped(const BotContext& ctx) {
         if (const NavGrid* grid = ctx.planner.Grid())
             jumped = travel::RouteOnFoot(*grid, w.self.grid, m_click.Target().grid,
                                          static_cast<int>(ctx.p.travel.interactRange)) == travel::Route::No;
+    const SelfJump jump{m_selfGrid, w.self.grid, gapMs};
     m_haveSelf = true;
     m_selfGrid = w.self.grid;
     m_selfMs = ctx.now;
-    return jumped;
+    if (!jumped) return std::nullopt;
+    return jump;
 }
 
 // Our click has moved us to another part of this area (ends the travel then).
 bool TravelTask::CrossedOver(BotContext& ctx) {
-    if (!SelfJumped(ctx) || !m_pressed) return false;
+    const std::optional<SelfJump> jump = SelfJumped(ctx);
+    if (!jump || !m_pressed) return false;
+    const auto note = [&](const char* key) {
+        ctx.log.Add(LogCat::Travel, TrF(key, {{"cells", Num("%.0f", Dist(jump->from, jump->to))},
+                                              {"ms", Num("%llu", static_cast<unsigned long long>(jump->gapMs))},
+                                              {"x0", Num("%.0f", jump->from.x)},
+                                              {"y0", Num("%.0f", jump->from.y)},
+                                              {"x1", Num("%.0f", jump->to.x)},
+                                              {"y1", Num("%.0f", jump->to.y)}}));
+    };
+    if (m_targetKind == InteractKind::Portal) {
+        // A portal leads to another area: he ran, or was carried, within this one. WaitArea decides.
+        if (!m_jumpLogged) note(Key("log_travel_jump_ignored"));
+        m_jumpLogged = true;
+        return false;
+    }
+    note(Key("log_travel_jump"));
     m_crossed = true;
     if (!m_inSight) ctx.mem.crossedVanishMs = m_vanishAtMs;
     NoteCrossing(ctx);
@@ -774,8 +801,11 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
             EnterSeek();
         } else {
             m_click.UpdateTarget(MakeTarget(*t));
-            if (m_click.CursorCritical()) m_pressed = true;
             const WorldClickStatus st = m_click.Tick(ctx);
+            if (m_click.Pressed()) {
+                m_pressed = true;
+                m_jumpLogged = false;
+            }
             if (m_inSight && !m_routeChecked && m_click.CursorCritical()) {
                 // About to click: he may have come back while we walked.
                 m_routeChecked = true;
@@ -787,7 +817,8 @@ TaskStatus TravelTask::Tick(BotContext& ctx) {
                 ctx.log.Add(LogCat::Travel, TrF("log_travel_clicked", {{"object", word},
                                                                        {"id", Num("%u", t->id)},
                                                                        {"attempt", Num("%d", m_attempts + 1)},
-                                                                       {"max", Num("%d", s.maxAttempts)}}));
+                                                                       {"max", Num("%d", s.maxAttempts)},
+                                                                       {"highlight", Tr(HighlightWord(m_click.Highlighted()))}}));
                 EditDiag([&](TravelDiag& d) { d.detail = Tr("travel_diag_clicked"); });
                 SetDetail(ctx, TrF("travel_detail_clicked", {{"object", word}}));
                 return TaskStatus::Running;

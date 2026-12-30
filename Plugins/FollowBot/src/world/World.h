@@ -198,8 +198,9 @@ struct VanishInfo {
 };
 
 // The two ends of a transition inside one area (stairs, a lift, an arena
-// entrance) stand 24 cells apart or more in the game data; a character walks far
-// less than this from one tick to the next.
+// entrance) stand 24 cells apart or more in the game data. A character runs 37
+// cells/s and more, so a tick that blocks for half a second (a click) sees him
+// this far away too: a jump proves a crossing only from a standstill.
 inline constexpr float    kJumpCells = 16.f;
 inline constexpr uint64_t kJumpGapMs = 1500;   // after a longer gap a walk explains the distance
 

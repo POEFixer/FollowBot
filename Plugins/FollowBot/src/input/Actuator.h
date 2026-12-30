@@ -72,6 +72,12 @@ enum class ActResult : uint8_t {
 
 const char* ActResultName(ActResult r);   // the result's key (lang/en.json)
 
+// What a world click did, whatever its result: one cut off in the hold has pressed.
+struct WorldClickNote {
+    bool pressed = false;   // the button went down
+    bool hovered = false;   // the hover check passed before that
+};
+
 struct ActuatorConfig {
     int   gateMinMs = 100;
     int   gateJitterMs = 60;
@@ -129,7 +135,7 @@ public:
     // World object click: move (human path when on), dwell, optional hover
     // verification with up to `reHovers` small re-hovers, then press-hold.
     ActResult WorldClick(const Vec2& client, int dwellMs, int holdMs, int vk,
-                         const std::function<bool()>& verifyHover, int reHovers = 2);
+                         const std::function<bool()>& verifyHover, int reHovers = 2, WorldClickNote* note = nullptr);
     ActResult TapKey(int vk, int holdMs = 30);     // a mouse VK clicks at the cursor
     ActResult PressAt(int vk, const Vec2& client, int holdMs);  // aim (instant) + press (skills)
     // Enter, the text, Enter (about 130 ms; not cancelled by the user once the first Enter is
